@@ -1,0 +1,21 @@
+# Changelog
+
+## 0.1.0
+
+First version.
+
+- owl's MCP server (`POST <owl>/api/mcp`) connected from two install settings:
+  `owl_url` and `owl_token`. The token is stored by Claude Code in secure storage
+  (the macOS Keychain, or a user-only credentials file on Linux and Windows), not
+  in settings.json.
+- Skill `prepare`: writes `.owl-manifest.yaml` from the code, validates it with
+  owl, commits it to the default branch with the user's consent, imports it and
+  gives the review URL. Describes `secrets[].generate` for owl 1.0.48 or
+  later.
+- Skill `deploy`: deploy, redeploy and stop, each confirmed by the user first.
+- Skill `status`: applications, running deployments, health, readiness checks
+  and what to do about a failing one.
+- Hook: checks `.owl-manifest.yaml` with owl after every Write or Edit; never
+  blocks work when owl cannot be reached. It reads the address and token only
+  from the plugin settings, sends only to `https://` (or the local loopback),
+  skips a symlinked file and refuses a file over owl's 64 KiB limit.

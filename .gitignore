@@ -1,0 +1,9 @@
+# local settings and editor files
+.claude/settings.local.json
+.env
+.env.*
+.DS_Store
+*.swp
+.idea/
+.vscode/
+__pycache__/

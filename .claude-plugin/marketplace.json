@@ -1,0 +1,14 @@
+{
+  "name": "owl-plugins",
+  "owner": {
+    "name": "expertni-sluzby"
+  },
+  "description": "Claude Code plugins for owl, a Kubernetes deployment platform.",
+  "plugins": [
+    {
+      "name": "owl",
+      "source": "./",
+      "description": "Prepare a project for owl through its .owl-manifest.yaml, deploy and stop releases, and read the status and readiness of your applications."
+    }
+  ]
+}

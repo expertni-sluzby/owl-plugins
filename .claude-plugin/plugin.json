@@ -1,0 +1,36 @@
+{
+  "name": "owl",
+  "version": "0.1.0",
+  "description": "Use owl, a Kubernetes deployment platform, from Claude Code: prepare a project for owl through its .owl-manifest.yaml, deploy and stop releases, and read the status and readiness of your applications.",
+  "author": {
+    "name": "expertni-sluzby",
+    "url": "https://github.com/expertni-sluzby"
+  },
+  "homepage": "https://github.com/expertni-sluzby/owl-plugins",
+  "repository": "https://github.com/expertni-sluzby/owl-plugins",
+  "privacyPolicyUrl": "https://github.com/expertni-sluzby/owl-plugins#privacy",
+  "keywords": [
+    "owl",
+    "kubernetes",
+    "deployment",
+    "argocd",
+    "mcp",
+    "manifest"
+  ],
+  "userConfig": {
+    "owl_url": {
+      "type": "string",
+      "title": "owl address",
+      "description": "The https:// address of your owl, without a trailing slash, for example https://owl.example.com",
+      "required": true
+    },
+    "owl_token": {
+      "type": "string",
+      "title": "owl personal API token",
+      "description": "A personal API token from owl (Settings > API tokens), starting with owl_pat_. Stored by Claude Code in secure storage (the macOS Keychain, or a user-only credentials file on Linux and Windows), not in settings.json.",
+      "sensitive": true,
+      "required": true
+    }
+  },
+  "license": "MIT"
+}
