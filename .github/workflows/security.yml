@@ -1,0 +1,41 @@
+# The company security baseline, expertni-sluzby/security-baseline (contract
+# and usage: docs/baseline.md there): secrets (gitleaks, TruffleHog),
+# dependencies (osv-scanner), IaC (Trivy), SAST (Semgrep) and the CI
+# workflows (zizmor).
+#
+# - A PUBLIC repository: GitHub-hosted runners (the baseline's default; the
+#   organisation's runner group refuses public repositories, so a fork's pull
+#   request never runs on our runners), and `pull_request`, never
+#   `pull_request_target`, so a fork's pull request gets no secret.
+# - No DefectDojo upload: its address must not appear in a public repository's
+#   logs. Findings show in the run and fail it.
+# - enforce: true. There is no backlog, so a finding at HIGH or above in any
+#   scanner fails the run, and a secret in the new commits fails it always.
+# - "baseline / gate" is the one check to require on main.
+# - An accepted finding is recorded where its scanner reads it, with the reason:
+#   .gitleaksignore, osv-scanner.toml, .trivyignore.yaml,
+#   `nosemgrep: <rule>` or `# zizmor: ignore[<audit>]` on the line.
+name: security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * *" # nightly: full-history secret scan, fresh advisories
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  baseline:
+    uses: expertni-sluzby/security-baseline/.github/workflows/baseline.yml@v1
+    permissions:
+      contents: read
+    with:
+      enforce: true
+      fail-on: high
