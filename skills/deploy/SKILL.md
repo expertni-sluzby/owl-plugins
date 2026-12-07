@@ -7,8 +7,10 @@ argument-hint: "[application] [release or environment]"
 
 The owl MCP tools are named `mcp__plugin_owl_owl__<tool>`. Deploying and
 stopping need a token with the `deploy` scope (redeploy needs `read` and
-`deploy`). A 403 means the token lacks the scope or is limited to other
-applications: tell the user, and do not retry.
+`deploy`). A 403 means the token lacks the scope, is limited to other
+applications, or its account holds no role on the application (or, in a
+protected project environment, is not the project's admin): tell the user
+which fixes apply ("When the user has no access", below), and do not retry.
 
 ## The hard rules
 
@@ -99,11 +101,29 @@ it fails, explain the error in plain words and suggest the `status` skill
 (`/owl:status`) to look at readiness checks. Never redeploy automatically after
 a failure: ask first.
 
+## When the user has no access
+
+A token reaches only the applications its owl account holds a role on (Member
+or Admin), whatever its scopes. A token is never a super-admin, so a
+super-admin's token needs a role too. When the user lacks access, tell them
+where it is given, in owl's web interface:
+
+- one application: the application → tab **Access** → **Add user…** → role →
+  **Grant**;
+- every application of a project: **Projects** → the project → **Members** →
+  **Add user…** → role → **Add**.
+
+Only a super-admin adds a user there, also their own account (listed as
+"(super-admin)"; an older owl does not list super-admins, then another
+super-admin gives the role). A non-super-admin asks their owl administrator.
+Member is enough to read, deploy, redeploy and stop. The MCP tools cannot give
+a role. Details: the plugin README, "Access in owl".
+
 ## Answers you may get
 
 | Answer | Meaning |
 |---|---|
 | 401 | The token is missing, wrong, expired, suspended or revoked. |
-| 403 | The token lacks `deploy`, or is limited to other applications. |
+| 403 | The token lacks `deploy`, or is limited to other applications, or the account holds no role on the application, or the environment is protected and the account is not the project's admin. |
 | 409 on stop | `Cannot stop deployment in status <status>`: only `DEPLOYED`, `DEPLOYING` and `FAILED` can be stopped. |
 | 409 | owl refused in its own words, for example a real deploy of an application whose Helm values do not declare CPU and memory requests and a memory limit. Show owl's reason; do not retry unchanged. |

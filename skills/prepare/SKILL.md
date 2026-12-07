@@ -16,6 +16,14 @@ answers 401 or 403, stop and send the user to the plugin's README ("Install" and
 "Troubleshooting"). Scopes: the check needs `read`, the import needs `write` and
 a token not limited to applications.
 
+**Who can finish an import.** Only the person who imported approves the
+proposals in owl, and creating a new application needs an owl super-admin. So
+for a project owl does not run yet, the import must come from a super-admin's
+token. Before you import a new project, ask the user whether they are an owl
+super-admin; if not, say that a super-admin has to run the import (with their
+own token, or in owl's onboarding), and stop after the commit. For a repository
+owl already runs, the user must be an Admin of every one of its applications.
+
 Read [reference.md](reference.md) before you write the file. It explains every
 field, gives an example and lists what owl's parser refuses.
 
@@ -196,7 +204,9 @@ mode. It does not create preview workflows: `previews: true` in the file does.
   its GitHub URL).
 - 403: the token lacks `write`, or is limited to applications; or owl already
   runs this repository and the user is not an admin of every one of its
-  applications.
+  applications. An Admin role is given in owl on the application's **Access**
+  tab, or for a whole project in **Projects** → the project → **Members**, and
+  only a super-admin adds a user there.
 
 For a repository owl already runs, the import is a **change plan**: owl
 proposes only what the file changes compared with its own configuration, and
@@ -213,7 +223,13 @@ Tell them, in plain words:
 3. At approval owl asks them to **type** the values of the typed secrets (list
    them by name with their descriptions) and the address and credentials of any
    `external` service. Generated secrets need nothing from them.
-4. Nothing is deployed by the import. If the file has a `release` block, an
+4. **Roles after approval.** A new application holds no role for anyone, and a
+   token sees only applications its account holds a role on (a super-admin's
+   token too). So after approving, the super-admin gives roles in owl: the
+   application's **Access** tab, or **Projects** → the project → **Members**
+   (also to their own account, if they use Claude with it). Until then Claude
+   does not see the new application.
+5. Nothing is deployed by the import. If the file has a `release` block, an
    approved release proposal opens a pull request with owl's build and release
    workflows where the repository lacks them; after it is merged, publishing a
    GitHub release builds the image and owl deploys it. Without a `release`

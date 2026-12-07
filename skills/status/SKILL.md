@@ -18,9 +18,10 @@ the `read` scope. The owl MCP tools are named `mcp__plugin_owl_owl__<tool>`.
 ## Overview of everything
 
 1. `list_applications` — every application the token may see.
-   An empty list means the token's user has no grant on any application (a
-   super-admin's token sees only applications its user holds an explicit grant
-   on), or the token is limited to applications that no longer exist.
+   An empty list means the token's account holds no role on any application,
+   or the token is limited to applications that no longer exist. Tell the user
+   where a role is given ("When the user has no access", below); do not just
+   say "no grant".
 2. For each application the user cares about (all of them if there are only a
    few; otherwise ask, or show names first), `get_application_summary`.
 3. Present one compact table:
@@ -93,10 +94,28 @@ is a change in the repository (a Dockerfile, a chart, a workflow, the manifest),
 offer to make it. If it is a setting in owl, say where the user changes it in
 owl; the MCP tools cannot change owl's configuration.
 
+## When the user has no access
+
+A token reaches only the applications its owl account holds a role on (Member
+or Admin), whatever its scopes. A token is never a super-admin, so a
+super-admin's token needs a role too. When the user lacks access, tell them
+where it is given, in owl's web interface:
+
+- one application: the application → tab **Access** → **Add user…** → role →
+  **Grant**;
+- every application of a project: **Projects** → the project → **Members** →
+  **Add user…** → role → **Add**.
+
+Only a super-admin adds a user there, also their own account (listed as
+"(super-admin)"; an older owl does not list super-admins, then another
+super-admin gives the role). A non-super-admin asks their owl administrator.
+Member is enough to read, deploy, redeploy and stop. The MCP tools cannot give
+a role. Details: the plugin README, "Access in owl".
+
 ## Answers you may get
 
 | Answer | Meaning |
 |---|---|
 | 401 | The token is missing, wrong, expired, suspended or revoked. |
-| 403 | The token is limited to other applications, or lacks `read`. |
-| 404 | The id does not exist, or the token's user cannot see it. |
+| 403 | The token is limited to other applications, or lacks `read`, or the account holds no role on the application. |
+| 404 | The id does not exist, or the token's account holds no role on it. |
