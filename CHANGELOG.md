@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.1
+
+- README: new section "Access in owl". A token reaches only the applications
+  its account holds a role on, and is never a super-admin. The section says
+  where a role is given (an application's Access tab, or a project's Members),
+  who gives it, which role each task needs, and that a super-admin gives their
+  own account a role too.
+- README and the `prepare` skill: only the person who imported approves, and
+  creating a new application needs a super-admin, so a new project is imported
+  with a super-admin's token. A new application holds no role for anyone until
+  one is given.
+- Skills `status`, `deploy` and `prepare`: an empty application list or a 403
+  now comes with where to fix it, not only "no grant".
+
 ## 0.1.0
 
 First version.

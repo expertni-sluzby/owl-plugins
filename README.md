@@ -41,8 +41,57 @@ See [Privacy](#privacy) for what the plugin sends and where.
   Limit the token to some applications only if it never needs to import: an
   import names no application yet, so a limited token is refused it. Keep the
   lifetime short (owl's default is 90 days). owl shows the token once.
+- **A role on the applications** you want Claude to see — see
+  [Access in owl](#access-in-owl). A token alone is not enough.
 - For the manifest check (optional): `curl`, and `jq` or `python3`. Without
   them the check is skipped silently.
+
+## Access in owl
+
+The token acts as your owl account. It reaches only the applications your
+account holds a **role** on, whatever scopes the token has. Without a role,
+Claude finds no application, and calls about one answer 403 or 404.
+
+**Where a role is given** (in owl's web interface):
+
+- **One application:** open the application, tab **Access**, choose the user in
+  **Add user…**, choose **Member** or **Admin**, then **Grant**.
+- **All applications of a project:** **Projects** → the project → section
+  **Members** → **Add user…** → role → **Add**. The role then counts for every
+  application of the project, also for applications added later.
+
+**Who gives it:** a **super-admin** adds a user in both places. An admin of the
+application or of the project can change or remove a role that is already
+there, but cannot add a new user. If you are not a super-admin, ask your owl
+administrator for the role.
+
+**A super-admin needs a role too.** In the browser a super-admin sees every
+application without one. A token is never a super-admin: it sees only the
+applications its account holds a role on. So a super-admin gives their own
+account a role in the same two places (owl lists super-admins there, marked
+"(super-admin)"; an older owl does not list them yet — then another super-admin
+gives the role).
+
+**Which role:**
+
+| Claude should… | Role on the application | Token scopes |
+|---|---|---|
+| read status, deployments and readiness | Member | `read` |
+| deploy, redeploy and stop | Member | `read`, `deploy` |
+| import a changed manifest of a repository owl already runs | Admin of every application of that repository | `read`, `write` |
+| import a manifest of a **new** project | none needed to import (see below) | `read`, `write` |
+
+A protected project environment accepts stops and deploys only from the
+project's admins.
+
+**A new project.** Claude can import the manifest with any account that has a
+`write` token. But only the person who imported it approves the proposals in
+owl, and creating a new application needs a super-admin. So if you are not a
+super-admin, your import cannot be finished: ask a super-admin to prepare the
+project with their own token (or to start it in owl's onboarding). After the
+approval, **the new application holds no role for anyone**. The super-admin
+then gives roles to the people who work on it, and to their own account if
+they use Claude with it too.
 
 ## Install
 
@@ -62,7 +111,9 @@ Claude Code asks for two settings:
 
 Run `/reload-plugins` if Claude Code asks for it (a shell install loads at the
 next start), then check: `/mcp` lists
-`plugin:owl:owl` as connected. Ask "which applications do I have in owl?".
+`plugin:owl:owl` as connected. Ask "which applications do I have in owl?". An
+empty answer means your account holds no role yet: see
+[Access in owl](#access-in-owl).
 
 From a shell instead:
 
@@ -153,10 +204,12 @@ local stub of owl; needs `python3`, `curl` and `jq`).
 | Answer | Meaning |
 |---|---|
 | 401 | The token is missing, wrong, expired, suspended or revoked. Create a new one and set it with `/plugin configure owl@owl-plugins`. |
-| 403 | The token lacks the scope the tool needs, or is limited to other applications. |
-| An empty application list | The token's user has no grant on any application. A super-admin's token sees only the applications its user holds an explicit grant on. |
+| 403 | The token lacks the scope the tool needs, or is limited to other applications, or your account holds no role (or not the needed role) on the application. See [Access in owl](#access-in-owl). |
+| An empty application list | Your account holds no role on any application, or the token is limited to applications that no longer exist. A super-admin's token too sees only applications its account holds a role on. A super-admin gives roles on the application's **Access** tab or in **Projects → the project → Members** — see [Access in owl](#access-in-owl). |
+| An application you know is missing from the list | Your account holds no role on it (or on its project). Same fix. |
 | `import_manifest`: 400 | The repository is not a GitHub repository; name it `owner/repo` or by its GitHub URL. |
 | `import_manifest`: 403 | The token lacks `write` or is limited to applications; or owl already runs the repository (the import is then a change plan) and you are not an admin of every one of its applications. |
+| Approving the new application in owl fails: "Super admin role required" | Creating an application needs a super-admin, and only the person who imported approves. A super-admin imports the project instead — see [Access in owl](#access-in-owl). |
 | `import_manifest`: 404 | The repository has no `.owl-manifest.yaml` on its default branch (a file on another branch, or in an unmerged pull request, is not read). |
 | `import_manifest`: 422 | The manifest does not validate; run `validate_manifest` on it. |
 | `import_manifest`: 409 | owl cannot start an onboarding now (a `/setup` item is missing), owl could not read the repository, or an application name in the manifest is taken. |
