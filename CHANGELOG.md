@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0
+
+- New skill `configure`: reads an application's settings
+  (`get_application_settings`) and changes its custom domains
+  (`set_custom_domains`, including whether owl's generated address is still
+  served) and its plain environment variables (`set_environment_variables`),
+  each after showing the change and getting the user's yes. Secret values are
+  never set here; they stay on the application's Secrets tab in owl. The skill
+  then offers the rollout.
+- Skill `deploy`: rolls out a whole project environment
+  (`list_project_environments`, `deploy_project_environment`) after the user's
+  yes.
+- Needs owl 1.0.55 or later for these tools. With an older owl the skills say
+  so and point to owl's web interface.
+
 ## 0.2.0
 
 - Skill `prepare`: a new first step finds out whether owl already runs the
