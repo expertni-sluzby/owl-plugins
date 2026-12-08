@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0
+
+- Skill `prepare`: a new first step finds out whether owl already runs the
+  repository (`list_applications`, matched by `owner/repo`). If it does, the
+  skill starts from owl's own export of the manifest (`get_manifest`), shows
+  what owl holds that a manifest does not carry, and acts on how the
+  repository's file compares with it: add it, nothing to do, update it, import
+  the repository's edits as changes for review, or replace an invalid file.
+  owl's file is delivered through owl's pull request
+  (`open_manifest_pull_request`) or a local commit, each with the user's OK.
+  What the code suggests beyond owl's export is only listed; the user decides.
+- Skill `status`: says whether the repository's manifest still matches owl
+  (`get_manifest`), without showing the whole file unless asked.
+- Needs an owl with the `get_manifest` tool (releases after 2026-12-07) for
+  the new step. With an older owl the skill says so and writes the file from
+  the code, as before.
+
 ## 0.1.1
 
 - README: new section "Access in owl". A token reaches only the applications

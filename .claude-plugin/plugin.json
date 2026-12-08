@@ -1,6 +1,6 @@
 {
   "name": "owl",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Use owl, a Kubernetes deployment platform, from Claude Code: prepare a project for owl through its .owl-manifest.yaml, deploy and stop releases, and read the status and readiness of your applications.",
   "author": {
     "name": "expertni-sluzby",

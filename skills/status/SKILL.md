@@ -94,6 +94,20 @@ is a change in the repository (a Dockerfile, a chart, a workflow, the manifest),
 offer to make it. If it is a setting in owl, say where the user changes it in
 owl; the MCP tools cannot change owl's configuration.
 
+## What owl has configured, and the repository's manifest
+
+When the user asks what owl has configured for the project, or whether the
+repository's `.owl-manifest.yaml` still matches owl, call `get_manifest` with
+the `applicationId` of one of the repository's applications. It needs `read`
+and a role on every application of the repository, and writes nothing. Answer
+from `repositoryFile`: `state` (`ABSENT` no file, `SAME`, `DIFFERENT`,
+`INVALID` the file does not validate, `UNKNOWN` owl could not read the
+repository), and for `DIFFERENT` the `changes` and the `direction` (`OWL` owl's
+configuration changed, `REPOSITORY` the file was edited, `BOTH`, `UNKNOWN`).
+Mention the `notes`. Do not show the whole `content` unless the user asks. To
+add or update the file, use the `prepare` skill. An owl without this tool
+answers it as unknown: say this owl cannot export its manifest yet.
+
 ## When the user has no access
 
 A token reaches only the applications its owl account holds a role on (Member

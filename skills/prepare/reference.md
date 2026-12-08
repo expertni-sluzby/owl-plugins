@@ -25,6 +25,27 @@ The file holds **nothing of an owl installation** and **no secret value**:
 owl decides these itself when it imports the file (the environment, the
 namespace, the registry, the webhook token, the operators it needs).
 
+## When owl already runs the repository
+
+A project owl already runs may have no manifest in its repository: it was
+onboarded before the manifest existed, or configured by hand in owl. owl can
+then write the file itself from its own configuration. The MCP tool
+`get_manifest` returns that file for the repository of one application (one
+repository is one manifest, so it covers every application of the repository),
+the notes on what owl holds that a manifest does not carry, and how the file on
+the default branch compares with it (`repositoryFile.state`: `ABSENT`, `SAME`,
+`DIFFERENT`, `INVALID` or `UNKNOWN`). The `prepare` skill starts from this file
+instead of writing one from the code (its Step 0). `open_manifest_pull_request`
+makes owl open the pull request that adds or updates the file. An owl older
+than these tools (releases up to 2026-12-07) has neither; the file is then
+written from the code, as described on this page.
+
+The export follows the same rules as a hand-written file: secret NAMES only,
+nothing of the owl installation. Change it only where the user decides to. A
+changed file goes through `validate_manifest` and `import_manifest` like any
+other, and for a repository owl runs the import is a change review: owl
+proposes only what the file changes.
+
 ## How owl reads the file (the parser's rules)
 
 owl reads the file as untrusted input. It refuses:
