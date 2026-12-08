@@ -8,7 +8,7 @@
     {
       "name": "owl",
       "source": "./",
-      "description": "Prepare a project for owl through its .owl-manifest.yaml, deploy and stop releases, and read the status and readiness of your applications."
+      "description": "Prepare a project for owl through its .owl-manifest.yaml, deploy and stop releases and project environments, change an application's domains and environment variables, and read the status and readiness of your applications."
     }
   ]
 }

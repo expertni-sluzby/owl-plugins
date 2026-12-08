@@ -32,7 +32,12 @@ See [Privacy](#privacy) for what the plugin sends and where.
   manifest) need owl 1.0.48 or later. Starting from owl's own export for a
   repository owl already runs needs an owl with the `get_manifest` tool
   (releases after 2026-12-07); with an older owl, Claude writes the file from
-  the code. You need its address and a personal API token (below).
+  the code. Changing an application's custom domains and environment
+  variables, and rolling out a whole project environment, need an owl with the
+  configuration tools (`get_application_settings`, `set_custom_domains`,
+  `set_environment_variables`, `list_project_environments`,
+  `deploy_project_environment` — owl 1.0.55 or later). You need its address and
+  a personal API token (below).
 - A **personal API token** from owl: **Settings → API tokens → New token**.
   Choose its scopes by what Claude should be able to do:
 
@@ -82,6 +87,8 @@ gives the role).
 |---|---|---|
 | read status, deployments and readiness | Member | `read` |
 | deploy, redeploy and stop | Member | `read`, `deploy` |
+| roll out a project environment | a role on every application of the environment (Admin of the project for a protected one) | `read`, `deploy` |
+| change custom domains and environment variables | Admin | `read`, `write` |
 | import a changed manifest of a repository owl already runs | Admin of every application of that repository | `read`, `write` |
 | import a manifest of a **new** project | none needed to import (see below) | `read`, `write` |
 
@@ -169,13 +176,18 @@ installed plugin at its version. See `CHANGELOG.md` for what changed.
 - "Deploy the latest release of `shop` to the default environment." (needs
   `deploy`)
 - "Redeploy `shop-api`." / "Stop the preview of pull request 42."
+- "Move `shop-frontend` to the domain `shop.example.com`." / "Set
+  `LOG_LEVEL` of `shop-api` to `DEBUG`." (needs `write` and Admin)
+- "Roll out the `internal` environment of the `shop` project." (needs
+  `deploy`)
 
 ## The skills
 
 | Skill | What it does |
 |---|---|
 | `/owl:prepare` | For a repository owl already runs: reads owl's own export of the manifest (`get_manifest`), shows what owl holds that a manifest does not carry, compares it with the repository's file, and adds or updates the file through owl's pull request (`open_manifest_pull_request`, needs `write` and Admin of every application of the repository) or a local commit, with your consent. What the code suggests beyond owl's export is listed for you to decide. Otherwise: writes `.owl-manifest.yaml` from the code, validates it with owl until it is valid, shows it to you, commits it to the default branch with your consent (through a pull request where your repository works that way), imports it, and gives you the review URL. Tells you which secret values owl will generate and which you will type at approval. |
-| `/owl:deploy` | Deploys a release, redeploys or stops a deployment. Shows the application, release, environment and instance first and waits for your yes. |
+| `/owl:deploy` | Deploys a release, redeploys or stops a deployment, or rolls out a whole project environment. Shows the application, release, environment and instance first and waits for your yes. |
+| `/owl:configure` | Changes an application's custom domains (and whether owl's generated address is still served) and its plain environment variables, after showing the change and getting your yes, then offers the rollout. Never a secret value: those stay on the application's Secrets tab in owl. |
 | `/owl:status` | Lists applications and their running deployments, health and readiness checks, and explains what to do about a failing check. Says whether the repository's manifest still matches what owl runs. |
 
 Claude also uses the skills on its own when your request matches. The detailed
