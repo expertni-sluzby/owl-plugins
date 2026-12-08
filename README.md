@@ -9,7 +9,9 @@ connects Claude Code to it and adds three skills and a check:
   `.owl-manifest.yaml` (the apps, their databases and services, the names of
   their secrets, env, resources, scheduled jobs). owl checks the file. After you
   agree, Claude commits it and imports it into owl. You then approve the
-  proposals in owl.
+  proposals in owl. If owl already runs the repository, Claude starts from
+  owl's own export of its configuration instead, and offers it as owl's pull
+  request or as a commit.
 - **Deploy.** Deploy a release, redeploy, or stop a deployment. Claude always
   shows what it will do and asks you first.
 - **Status.** What runs where, whether it is healthy, and owl's readiness
@@ -27,8 +29,10 @@ See [Privacy](#privacy) for what the plugin sends and where.
   manifest MCP tools (`get_manifest_schema`, `validate_manifest`,
   `import_manifest`, owl 1.0.47 or later); an older owl lacks them, and the deploy and status tools
   may still work. Generated secret values (`secrets[].generate` in the
-  manifest) need owl 1.0.48 or later. You need its address and a personal API
-  token (below).
+  manifest) need owl 1.0.48 or later. Starting from owl's own export for a
+  repository owl already runs needs an owl with the `get_manifest` tool
+  (releases after 2026-12-07); with an older owl, Claude writes the file from
+  the code. You need its address and a personal API token (below).
 - A **personal API token** from owl: **Settings → API tokens → New token**.
   Choose its scopes by what Claude should be able to do:
 
@@ -170,9 +174,9 @@ installed plugin at its version. See `CHANGELOG.md` for what changed.
 
 | Skill | What it does |
 |---|---|
-| `/owl:prepare` | Writes `.owl-manifest.yaml` from the code, validates it with owl until it is valid, shows it to you, commits it to the default branch with your consent (through a pull request where your repository works that way), imports it, and gives you the review URL. Tells you which secret values owl will generate and which you will type at approval. |
+| `/owl:prepare` | For a repository owl already runs: reads owl's own export of the manifest (`get_manifest`), shows what owl holds that a manifest does not carry, compares it with the repository's file, and adds or updates the file through owl's pull request (`open_manifest_pull_request`, needs `write` and Admin of every application of the repository) or a local commit, with your consent. What the code suggests beyond owl's export is listed for you to decide. Otherwise: writes `.owl-manifest.yaml` from the code, validates it with owl until it is valid, shows it to you, commits it to the default branch with your consent (through a pull request where your repository works that way), imports it, and gives you the review URL. Tells you which secret values owl will generate and which you will type at approval. |
 | `/owl:deploy` | Deploys a release, redeploys or stops a deployment. Shows the application, release, environment and instance first and waits for your yes. |
-| `/owl:status` | Lists applications and their running deployments, health and readiness checks, and explains what to do about a failing check. |
+| `/owl:status` | Lists applications and their running deployments, health and readiness checks, and explains what to do about a failing check. Says whether the repository's manifest still matches what owl runs. |
 
 Claude also uses the skills on its own when your request matches. The detailed
 manifest guidance is in [`skills/prepare/reference.md`](skills/prepare/reference.md).
