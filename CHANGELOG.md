@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+
+- Skill `configure`: a custom domain no longer gets an explicit certificate
+  issuer unless the user asks for one. A domain whose issuer differs from the
+  application's needs a separate ingress, which an application's own chart
+  often cannot render, and the domain is then not served at all. After a
+  domain change the skill checks the certificate the domain actually serves.
+
 ## 0.3.0
 
 - New skill `configure`: reads an application's settings

@@ -46,7 +46,20 @@ pass every domain that should stay, plus the new one. An empty list removes
 them all. Each domain may name an `environmentId` (omitted: the application's
 default environment) and an `issuerMode`: `PUBLIC` for a certificate trusted
 on the internet (Let's Encrypt), `INTERNAL` for owl's internal CA, `CUSTOM`
-with a `clusterIssuer`. Omitted, the domain uses the application's issuer.
+with a `clusterIssuer`.
+
+Leave `issuerMode` out unless the user asks for another certificate issuer
+than the application's. Omitted, the domain uses the application's issuer and
+is served by the application's own ingress. That is also how the domain gets
+a public certificate when the application already has one: check which issuer
+signs the application's current address before you pick one. A domain with a
+different issuer needs a separate ingress, which the application's chart must
+render from the values key `ingress.custom`. owl's own chart does. An
+application's own chart often does not, and then the domain is not served at
+all; with `AUTO` or `NEVER` the application can disappear from the internet.
+Newer owl refuses that case when it can read the chart; older owl stores it
+without a word. So only name an issuer when the user wants one, and tell them
+it needs that template.
 
 `generatedHostnameMode` decides whether owl's own generated address is still
 served:
@@ -64,7 +77,11 @@ domain only with `AUTO` or `NEVER`. Explain this and let the user choose;
 
 The domain's DNS record must point at owl's ingress before the certificate
 can be issued. After the rollout, `get_application_readiness` shows the row
-`CUSTOM_DOMAIN_DNS`: where the name points, or that it does not exist.
+`CUSTOM_DOMAIN_DNS`: where the name points, or that it does not exist. Then
+open the domain over HTTPS: a 200 with the issuer's certificate is the proof.
+nginx's "Kubernetes Ingress Controller Fake Certificate" means no ingress
+serves the name. Tell the user at once, and with `AUTO` or `NEVER` offer to
+switch back to `ALWAYS` until it is fixed.
 
 Show before writing:
 
