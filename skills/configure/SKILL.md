@@ -5,7 +5,7 @@ argument-hint: "[application] [what to change]"
 
 # Change an application's settings in owl
 
-The owl MCP tools are named `mcp__plugin_owl_owl__<tool>`. Reading needs a
+Call each tool by the name this harness lists. The tool's own name is unprefixed (`get_application_settings`). Claude Code shows `mcp__plugin_owl_owl__get_application_settings`. Grok shows `owl__get_application_settings`. Reading needs a
 token with the `read` scope; `set_custom_domains` and
 `set_environment_variables` need `write` and the role **Admin** on the
 application; rolling the change out needs `deploy`. If these tools are

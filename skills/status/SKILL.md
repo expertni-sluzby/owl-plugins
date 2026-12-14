@@ -6,7 +6,7 @@ argument-hint: "[application]"
 # Status of applications in owl
 
 Read-only: this skill never deploys or stops anything. All tools here need only
-the `read` scope. The owl MCP tools are named `mcp__plugin_owl_owl__<tool>`.
+the `read` scope. Call each tool by the name this harness lists. The tool's own name is unprefixed (`list_applications`). Claude Code shows `mcp__plugin_owl_owl__list_applications`. Grok shows `owl__list_applications`.
 
 ## The hard rules
 

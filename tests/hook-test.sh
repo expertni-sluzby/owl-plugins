@@ -117,7 +117,13 @@ check() {
 }
 tok=CLAUDE_PLUGIN_OPTION_OWL_TOKEN=owl_pat_test_ok
 
-check "OWL_URL/OWL_TOKEN in the environment are ignored" empty none OWL_URL="$url" OWL_TOKEN=owl_pat_test_ok
+check "OWL_URL and OWL_TOKEN are used when the plugin has no settings" block any OWL_URL="$url" OWL_TOKEN=owl_pat_test_ok
+check "plugin settings win over OWL_URL and OWL_TOKEN" block any \
+  CLAUDE_PLUGIN_OPTION_OWL_URL="$url" "$tok" OWL_URL="http://127.0.0.1:9" OWL_TOKEN=owl_pat_other
+check "an unsubstituted plugin setting falls back to OWL_URL" block any \
+  'CLAUDE_PLUGIN_OPTION_OWL_URL=${user_config.owl_url}' \
+  'CLAUDE_PLUGIN_OPTION_OWL_TOKEN=${user_config.owl_token}' \
+  OWL_URL="$url" OWL_TOKEN=owl_pat_test_ok
 check "settings address without the settings token -> nothing" empty none CLAUDE_PLUGIN_OPTION_OWL_URL="$url" OWL_TOKEN=owl_pat_test_ok
 check "http://localhost is allowed" block any CLAUDE_PLUGIN_OPTION_OWL_URL="http://localhost:$port" "$tok"
 check "http to a name that is not the loopback list -> hint, nothing sent" address none CLAUDE_PLUGIN_OPTION_OWL_URL="http://localhost.:$port" "$tok"

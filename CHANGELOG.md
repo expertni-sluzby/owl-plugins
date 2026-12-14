@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.5.0
+
+- README: how to use the plugin in Claude Code, in Grok, and in another
+  harness, including a database tunnel.
+- Skill `database-access`: open a temporary database tunnel on this computer,
+  use it, and close it. owl seals the tunnel token and the temporary password
+  to the personal API token. `scripts/owl_db_tunnel.py` opens the seal locally,
+  starts `websocat`, and does not print either secret. Closing revokes the
+  access and stops the bridge. `websocat` 1.14 or newer is required and is not
+  downloaded automatically; the script prints one pinned install command and
+  its checksum. Needs an owl that seals those credentials (`token = SEALED`
+  on `POST /api/database-access`).
+
+## 0.4.0
+
+- The MCP connection is a small local bridge (`scripts/owl_mcp.py`) instead of
+  a URL written with Claude Code's `${user_config.*}` placeholders. Claude
+  Code still takes the address and the token from the plugin settings. Grok,
+  and any other harness, uses `OWL_URL` and `OWL_TOKEN` from the environment.
+  A configured plugin setting wins over those variables. owl has no OAuth
+  login, and the bridge does not try one. Requires `python3`.
+- The manifest check uses the same two sources, in the same order.
+- Skills name each tool the way Claude Code and Grok each show it.
+
 ## 0.3.1
 
 - Skill `configure`: a custom domain no longer gets an explicit certificate

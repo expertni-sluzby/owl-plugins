@@ -13,8 +13,7 @@ and nothing is applied by you**: a person approves every proposal in owl.
 First find out whether owl already runs this repository (Step 0). If it does,
 you start from owl's own export of its configuration, not from the code.
 
-The owl MCP tools are named `mcp__plugin_owl_owl__<tool>` (for example
-`mcp__plugin_owl_owl__validate_manifest`). If they are missing, or a call
+Call each tool by the name this harness lists. The tool's own name is unprefixed (`validate_manifest`). Claude Code shows `mcp__plugin_owl_owl__validate_manifest`. Grok shows `owl__validate_manifest`. If they are missing, or a call
 answers 401 or 403, stop and send the user to the plugin's README ("Install" and
 "Troubleshooting"). Scopes: the check needs `read`, the import needs `write` and
 a token not limited to applications.
