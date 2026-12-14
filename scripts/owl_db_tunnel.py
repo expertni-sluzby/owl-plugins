@@ -242,7 +242,9 @@ def tunnel_url(base, path):
     if lower.startswith("https://"):
         scheme = "wss://" + base[len("https://"):]
     else:
-        scheme = "ws://" + base[len("http://"):]
+        # http is accepted only for this machine's loopback (owl_mcp.endpoint).
+        # The tunnel then uses the matching non-TLS scheme, the same rule as owl's own UI.
+        scheme = "ws://" + base[len("http://"):]  # nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
     return scheme + (path if path.startswith("/") else "/" + path)
 
 
