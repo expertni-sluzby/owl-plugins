@@ -8,10 +8,14 @@
 # (or one over owl's 64 KiB limit) is reported back to Claude as
 # {"decision":"block","reason":"..."}.
 #
-# The address and the token come ONLY from the plugin's own settings
-# (CLAUDE_PLUGIN_OPTION_OWL_URL / CLAUDE_PLUGIN_OPTION_OWL_TOKEN). The address must be
-# https://, or http:// on this machine's loopback. The token is handed to curl in a file
-# readable only by this user; it is never printed and never on a command line.
+# The address and the token come from the plugin's own settings when those are set
+# (CLAUDE_PLUGIN_OPTION_OWL_URL / CLAUDE_PLUGIN_OPTION_OWL_TOKEN). A value that still
+# contains ${ was not substituted, and counts as unset. When either setting is unset,
+# OWL_URL and OWL_TOKEN are used instead: that is the pair Grok and any other harness
+# put in the environment. A configured plugin setting is never replaced by those
+# variables. The address must be https://, or http:// on this machine's loopback. The
+# token is handed to curl in a file readable only by this user; it is never printed
+# and never on a command line.
 
 umask 077
 
@@ -44,9 +48,20 @@ fi
 [ -L "$file_path" ] && exit 0
 [ -f "$file_path" ] && [ -r "$file_path" ] || exit 0
 
-# --- where owl is: the plugin settings only -----------------------------------------
-owl_url=${CLAUDE_PLUGIN_OPTION_OWL_URL:-}
-owl_token=${CLAUDE_PLUGIN_OPTION_OWL_TOKEN:-}
+# --- where owl is: plugin settings, then OWL_URL / OWL_TOKEN ------------------------
+# a value that still contains ${ was not substituted by this harness
+clean() {
+  case "$1" in
+    *'${'*) printf '' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+owl_url=$(clean "${CLAUDE_PLUGIN_OPTION_OWL_URL:-}")
+owl_token=$(clean "${CLAUDE_PLUGIN_OPTION_OWL_TOKEN:-}")
+if [ -z "$owl_url" ] || [ -z "$owl_token" ]; then
+  owl_url=$(clean "${OWL_URL:-}")
+  owl_token=$(clean "${OWL_TOKEN:-}")
+fi
 [ -n "$owl_url" ] && [ -n "$owl_token" ] || exit 0
 while [ "${owl_url%/}" != "$owl_url" ]; do owl_url=${owl_url%/}; done
 
@@ -60,7 +75,7 @@ case "$lower_url" in
   http://127.0.0.1|http://127.0.0.1[:/]*|http://localhost|http://localhost[:/]*|http://\[::1\]|http://\[::1\][:/]*)
     protocols='=http,https' ;;
   *)  # never send the token in clear text to another machine
-    hint="owl: the plugin's owl address must start with https:// (or http:// on this machine's loopback), so the manifest was not checked. Fix it with /plugin configure owl@owl-plugins."
+    hint="owl: the address must start with https:// (or http:// on this machine's loopback), so the manifest was not checked. In Claude Code fix it with /plugin configure owl@owl-plugins; otherwise set OWL_URL."
     if [ "$json_tool" = jq ]; then
       jq -n --arg c "$hint" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $c}}'
     else
@@ -103,7 +118,7 @@ status=$(curl -q -g -s -m 10 --proto "$protocols" -o "$work/response" -w '%{http
 
 case "$status" in
   401|403)
-    hint="owl refused the manifest check ($status): the plugin's owl token is missing, wrong, expired, suspended or revoked, or lacks the read scope. Set a new token with /plugin configure owl@owl-plugins. The manifest itself was not checked."
+    hint="owl refused the manifest check ($status): the token is missing, wrong, expired, suspended or revoked, or lacks the read scope. In Claude Code set a new one with /plugin configure owl@owl-plugins; otherwise set OWL_TOKEN. The manifest itself was not checked."
     if [ "$json_tool" = jq ]; then
       jq -n --arg c "$hint" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $c}}'
     else

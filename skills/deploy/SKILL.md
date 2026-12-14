@@ -5,7 +5,7 @@ argument-hint: "[application] [release or environment]"
 
 # Deploy, redeploy or stop in owl
 
-The owl MCP tools are named `mcp__plugin_owl_owl__<tool>`. Deploying and
+Call each tool by the name this harness lists. The tool's own name is unprefixed (`deploy_release`). Claude Code shows `mcp__plugin_owl_owl__deploy_release`. Grok shows `owl__deploy_release`. Deploying and
 stopping need a token with the `deploy` scope (redeploy needs `read` and
 `deploy`). A 403 means the token lacks the scope, is limited to other
 applications, or its account holds no role on the application (or, in a
