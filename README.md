@@ -22,8 +22,9 @@ runs the plugin's MCP server — and adds five skills and a check:
 - **Database tunnel.** Open a time-limited tunnel from this computer to a
   PostgreSQL, MySQL or MS SQL Server database owl knows, use it, and close it.
   The tunnel token and the temporary password stay on this computer. Needs
-  Python 3.8 or newer here, and the address and the token in a file of yours
-  (see [The database tunnel](#the-database-tunnel)).
+  Python 3.8 or newer here. In Claude Code it uses the plugin's settings; in
+  Grok and elsewhere the address and the token in a file of yours (see
+  [The database tunnel](#the-database-tunnel)).
 - **A manifest check after every edit.** When a file named `.owl-manifest.yaml`
   is written or edited, the plugin asks owl to check it and reports any error
   at once.
@@ -189,17 +190,18 @@ address and the token come from, and in the name it shows for a tool.
 
 1. Install from the marketplace, as above.
 2. Set `owl_url` and `owl_token` with `/plugin configure owl@owl-plugins`.
-   Claude Code stores them and fills them in for the MCP server and for the
-   manifest check. You do not export `OWL_URL` or `OWL_TOKEN`.
+   Claude Code stores them and fills them in for the MCP server, the manifest
+   check and the database tunnel. You do not export `OWL_URL` or `OWL_TOKEN`,
+   and you write no settings file.
 3. Restart Claude Code, or run `/reload-plugins` when it asks.
 4. Ask in a normal sentence, for example "which of my applications are
    running in owl?". Claude Code lists the tools as
    `mcp__plugin_owl_owl__list_applications`. The skill text uses the short
    name `list_applications`.
 
-A database tunnel does **not** get these settings: Claude Code passes them to
-its MCP server and hooks, never to a command Claude runs. See
-[The database tunnel](#the-database-tunnel).
+The database tunnel uses the same settings. Claude Code gives them to hooks,
+not to the commands Claude runs, so a hook of the plugin copies them for the
+tunnel; see [How the settings reach owl](#how-the-settings-reach-owl).
 
 ### Grok
 
@@ -246,8 +248,15 @@ from the settings file in [The database tunnel](#the-database-tunnel).
 - **The manifest check** (a hook) gets the plugin settings from Claude Code as
   `CLAUDE_PLUGIN_OPTION_OWL_URL` / `…_TOKEN`, and otherwise reads `OWL_URL`
   and `OWL_TOKEN`. A plugin setting is never replaced by a leftover variable.
-- **The database tunnel** is a command the assistant runs, which gets neither
-  of the above in Claude Code. It reads `OWL_URL` and `OWL_TOKEN` from the
+- **The database tunnel** is a command the assistant runs, and Claude Code
+  does not give such a command the plugin settings. Just before Claude runs
+  `scripts/owl_db_tunnel.py`, the hook `scripts/tunnel-credentials.sh` copies
+  them into `credentials.env` in Claude Code's data folder of this plugin
+  (`~/.claude/plugins/data/owl-owl-plugins/`), readable only by you and
+  rewritten before every run, so a changed token applies at once. The skill
+  passes that folder to the script. The token is not put into the environment
+  of other commands. The hook needs `sh` (Git Bash on Windows). In Grok and
+  other harnesses the tunnel reads `OWL_URL` and `OWL_TOKEN` from the
   environment, and otherwise from its settings file.
 
 The token is never placed on a command line.
@@ -267,7 +276,9 @@ the access expires.
 1. Python 3.8 or newer. Windows: `winget install --id Python.Python.3.13 -e`,
    then the command is `py -3`. macOS: `xcode-select --install` or
    `brew install python`. Debian, Ubuntu, WSL: `sudo apt install python3`.
-2. The address and the token in a settings file only you can read, two lines:
+2. In Claude Code, nothing: the tunnel uses the plugin's settings. In Grok
+   and other harnesses, or when Claude Code's hooks are off, the address and
+   the token in a settings file only you can read, two lines:
 
    ```text
    OWL_URL=https://owl.example.com
@@ -391,7 +402,9 @@ on Linux, and the tunnel and bridge tests on Windows too.
 | `import_manifest`: 422 | The manifest does not validate; run `validate_manifest` on it. |
 | `import_manifest`: 409 | owl cannot start an onboarding now (a `/setup` item is missing), owl could not read the repository, or an application name in the manifest is taken. |
 | `/mcp` shows `owl` failed to connect | In Claude Code, check `owl_url` (no trailing slash, no `/api/mcp` at the end). In Grok, check `OWL_URL` the same way, and that `OWL_TOKEN` is set in the environment Grok was started from. |
-| Tunnel: "no address and token for the tunnel" | Claude Code's plugin settings do not reach the tunnel. Write the settings file of [The database tunnel](#the-database-tunnel). |
+| Tunnel: "the owl plugin has no address and token in Claude Code" | Set them with `/plugin configure owl@owl-plugins`. |
+| Tunnel: "Claude Code did not hand the plugin's settings to the tunnel" | The plugin's hook did not run: hooks are off (`disableAllHooks`), Claude Code is older than the plugin, or Windows has no Git Bash. Write the settings file of [The database tunnel](#the-database-tunnel). |
+| Tunnel: "no address and token for the tunnel" (Grok, another harness) | Export `OWL_URL` and `OWL_TOKEN`, or write the settings file of [The database tunnel](#the-database-tunnel). |
 | Tunnel: "… can be read by other users" | `chmod 600` the settings file. |
 | Tunnel: `CERTIFICATE_VERIFY_FAILED` on macOS | Python from python.org: run "Install Certificates.command" in its folder under Applications. |
 | Tunnel: "owl refused the tunnel (HTTP 401)" | The access ended, was revoked, or the feature was switched off meanwhile. Open a new one. |
@@ -408,7 +421,10 @@ refused (403), an anonymous call too (401). owl offers no OAuth login.
   storage (the macOS Keychain, or a user-only credentials file on Linux and
   Windows), not in settings.json. With Claude Code 2.1.337 on Linux without a
   keyring we saw it in `.credentials.json` in Claude Code's configuration
-  directory.
+  directory. For the database tunnel the plugin keeps a copy in
+  `credentials.env` in its data folder, readable only by you, the same way
+  (on macOS that copy is a file, not the Keychain). Uninstalling the plugin
+  removes the folder.
 - Never commit the token or put it in a project's `.mcp.json`. This plugin's
   `.mcp.json` holds only placeholders. In Grok the token stays in `OWL_TOKEN`
   in the environment, not in `config.toml`.
@@ -431,8 +447,9 @@ calls the harness makes, and the text of `.owl-manifest.yaml` after each edit
 the tunnel skill. It sends nothing to the plugin's authors or to anyone
 else. Claude Code stores the two plugin settings (`owl_url` and `owl_token`)
 in its own secure storage. Grok stores nothing: it reads `OWL_URL` and
-`OWL_TOKEN` from the environment you exported. The database tunnel reads them
-from the environment or from the settings file you wrote. What owl does with the calls is
+`OWL_TOKEN` from the environment you exported. In Claude Code the database
+tunnel reads them from the copy its hook keeps in the plugin's data folder;
+elsewhere from the environment or from the settings file you wrote. What owl does with the calls is
 up to the owl installation you use; owl audits every tool call made with your
 token.
 

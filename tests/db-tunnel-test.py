@@ -77,7 +77,11 @@ class Owl(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.paths.append(self.path)
         if self.path.startswith("/api/database-access/targets"):
-            self.server.auth_ok.append(self.headers.get("Authorization") == "Bearer " + TOKEN)
+            authorized = self.headers.get("Authorization") == "Bearer " + TOKEN
+            self.server.auth_ok.append(authorized)
+            if not authorized:
+                self._json(401, {})
+                return
             self._json(200, [{"label": "app database", "engine": "POSTGRES"}])
             return
         if not self.path.endswith("/tunnel"):
@@ -276,6 +280,37 @@ def main():
             "code %s stderr %r" % (missing.returncode, missing.stderr),
         )
 
+        # Claude Code: the hook copies the plugin's settings into <plugin data>/credentials.env
+        plugin_data = work / "plugin data's"
+        plugin_data.mkdir()
+        plugin_file = plugin_data / "credentials.env"
+        no_hook = run(["--plugin-data", str(plugin_data), "targets", "--application-id", "a"], env)
+        failed += not check(
+            "with --plugin-data and no file from the hook the message says the hook did not run",
+            no_hook.returncode == 1 and b"hook did" in no_hook.stderr and b"Configure options" in no_hook.stderr
+            and str(settings).encode() in no_hook.stderr and owl.paths == [],
+            "code %s stderr %r" % (no_hook.returncode, no_hook.stderr),
+        )
+        plugin_file.write_text("# the owl plugin has no address and token in Claude Code\n")
+        if not windows:
+            plugin_file.chmod(0o600)
+        unset = run(["targets", "--application-id", "a", "--plugin-data=%s" % plugin_data], env)
+        failed += not check(
+            "with the hook's empty file the message sends the user to the plugin settings only",
+            unset.returncode == 1 and b"no address and token in Claude Code" in unset.stderr
+            and b"Configure options" in unset.stderr and str(settings).encode() not in unset.stderr
+            and owl.paths == [],
+            "code %s stderr %r" % (unset.returncode, unset.stderr),
+        )
+        unset_check = run(["--plugin-data", str(plugin_data), "check"], env)
+        unset_report = json.loads(unset_check.stdout) if unset_check.returncode == 0 else {}
+        failed += not check(
+            "check reports the plugin settings as unset and says how to fix it",
+            unset_report.get("credentials") == "missing" and unset_report.get("pluginSettings") == "unset"
+            and "Configure options" in unset_report.get("fix", "") and unset_report.get("ready") is False,
+            "code %s out %r" % (unset_check.returncode, unset_check.stdout),
+        )
+
         settings.parent.mkdir(parents=True)
         settings.write_text('export OWL_URL="%s"\nOWL_TOKEN=%s\n' % (url, TOKEN))
         if not windows:
@@ -302,6 +337,41 @@ def main():
             and set(report.get("clients", {})) == {"psql", "mysql", "sqlcmd"} and TOKEN not in checked.stdout.decode(),
             "code %s out %r err %r" % (checked.returncode, checked.stdout, checked.stderr),
         )
+
+        # the plugin's settings win over the user's file, which now holds a wrong token
+        settings.write_text("OWL_URL=%s\nOWL_TOKEN=owl_pat_wrong\n" % url)
+        plugin_file.write_text("OWL_URL=%s\nOWL_TOKEN=%s\n" % (url, TOKEN))
+        if not windows:
+            settings.chmod(0o600)
+            plugin_file.chmod(0o600)
+        owl.auth_ok.clear()
+        from_plugin = run(["--plugin-data", str(plugin_data), "targets", "--application-id", "a"], env)
+        plugin_check = run(["--plugin-data", str(plugin_data), "check"], env)
+        plugin_report = json.loads(plugin_check.stdout) if plugin_check.returncode == 0 else {}
+        failed += not check(
+            "with --plugin-data the address and the token come from the plugin's settings",
+            from_plugin.returncode == 0 and owl.auth_ok and all(owl.auth_ok)
+            and plugin_report.get("credentials") == "plugin" and plugin_report.get("pluginSettings") == "set"
+            and plugin_report.get("ready") is True and TOKEN not in plugin_check.stdout.decode()
+            and "fix" not in plugin_report,
+            "code %s stderr %r report %r" % (from_plugin.returncode, from_plugin.stderr, plugin_report),
+        )
+        owl.auth_ok.clear()
+        placeholder = run(["--plugin-data", "$" + "{CLAUDE_PLUGIN_DATA}", "targets", "--application-id", "a"], env)
+        failed += not check(
+            "an unfilled --plugin-data is ignored and the user's file is used",
+            placeholder.returncode == 1 and owl.auth_ok == [False] and b"A new token goes in" not in placeholder.stderr,
+            "code %s stderr %r auth %s" % (placeholder.returncode, placeholder.stderr, owl.auth_ok),
+        )
+        plugin_file.write_text("OWL_URL=%s\nOWL_TOKEN=owl_pat_wrong\n" % url)
+        refused = run(["--plugin-data", str(plugin_data), "targets", "--application-id", "a"], env)
+        failed += not check(
+            "a token from the plugin's settings that owl refuses points at the plugin settings",
+            refused.returncode == 1 and b"Configure options" in refused.stderr,
+            "code %s stderr %r" % (refused.returncode, refused.stderr),
+        )
+        settings.write_text("OWL_URL=%s\nOWL_TOKEN=%s\n" % (url, TOKEN))
+        plugin_file.unlink()
 
         owl.paths.clear()
         request = '{"targetType":"APP_INSTANCE","targetId":"%s","level":"READ","ttlMinutes":60,"reason":"look"}' % GRANT

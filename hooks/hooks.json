@@ -1,5 +1,29 @@
 {
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(*owl_db_tunnel*)",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/tunnel-credentials.sh\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "PowerShell(*owl_db_tunnel*)",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/tunnel-credentials.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Write|Edit",

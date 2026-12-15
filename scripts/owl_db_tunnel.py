@@ -8,7 +8,7 @@ It prints only the local port, the account and a connect command. The
 password stays in a file of this user. Nothing secret is written to stdout or
 stderr. Python 3.8 or newer, standard library only; run with -I.
 
-  python3 -I owl_db_tunnel.py check
+  python3 -I owl_db_tunnel.py [--plugin-data <dir>] check
   python3 -I owl_db_tunnel.py targets --application-id <uuid>
   python3 -I owl_db_tunnel.py targets --service-id <uuid>
   python3 -I owl_db_tunnel.py open < request.json
@@ -20,16 +20,18 @@ On Windows use the Python that `check` accepts, for example `py -3` or
 
 The address and the token, in this order:
 
-  1. OWL_CONFIG_URL / OWL_CONFIG_TOKEN, CLAUDE_PLUGIN_OPTION_OWL_URL /
+  1. The plugin's settings in Claude Code. Claude Code gives them to hooks, not
+     to the commands the assistant runs, so the hook scripts/tunnel-credentials.sh
+     copies them into <dir>/credentials.env (readable only by this user) just
+     before this script runs. The skill passes that folder, Claude Code's data
+     folder of the plugin, as --plugin-data.
+  2. OWL_CONFIG_URL / OWL_CONFIG_TOKEN, CLAUDE_PLUGIN_OPTION_OWL_URL /
      CLAUDE_PLUGIN_OPTION_OWL_TOKEN, OWL_URL / OWL_TOKEN in the environment
      (the pairs scripts/owl_mcp.py reads).
-  2. A file of this user with the lines OWL_URL=... and OWL_TOKEN=...:
+  3. A file of this user with the lines OWL_URL=... and OWL_TOKEN=...:
      OWL_CONFIG_FILE, or else ~/.config/owl/env ($XDG_CONFIG_HOME/owl/env) and
-     %APPDATA%\\owl\\env on Windows. On Linux and macOS it is refused when
-     another user could read it.
-
-Claude Code keeps the plugin's settings for its MCP server and hooks. A command
-the assistant runs does not get them, so the tunnel needs one of the two above.
+     %APPDATA%\\owl\\env on Windows: for Grok and other harnesses. On Linux
+     and macOS a file is refused when another user could read it.
 
 request.json is either an application or service target:
 
@@ -197,28 +199,73 @@ def read_config_file(path):
     return url, token, None
 
 
+# --plugin-data: Claude Code's data folder of this plugin, or None
+PLUGIN_DATA = None
+# where the address and the token came from, for hints in error messages
+CREDENTIAL_SOURCE = None
+
+CONFIGURE = "/plugin, then owl, then Configure options"
+
+
+def plugin_file():
+    if not PLUGIN_DATA:
+        return None
+    return Path(PLUGIN_DATA) / "credentials.env"
+
+
+def plugin_state():
+    """'set', 'unset' (the hook ran, the plugin has no settings), 'no-hook' or None."""
+    path = plugin_file()
+    if path is None:
+        return None
+    try:
+        if not path.is_file():
+            return "no-hook"
+    except OSError:
+        return "no-hook"
+    url, token, problem = read_config_file(path)
+    return "set" if url and token and not problem else "unset"
+
+
 def find_credentials():
-    """(url, token, source, problem); source is 'environment', 'file' or None."""
+    """(url, token, source, problem); source is 'plugin', 'environment', 'file' or None."""
+    path = plugin_file()
+    problem = None
+    if path is not None:
+        url, token, problem = read_config_file(path)
+        if url and token:
+            return url, token, "plugin", None
     url, token = owl_mcp.credentials()
     if url and token:
         return url, token, "environment", None
-    url, token, problem = read_config_file(config_file())
+    url, token, file_problem = read_config_file(config_file())
     if url and token:
         return url, token, "file", None
-    return "", "", None, problem
+    return "", "", None, problem or file_problem
+
+
+def missing_message():
+    own = ("write OWL_URL=https://... and OWL_TOKEN=owl_pat_... on two lines into %s "
+           "(only you may read it: chmod 600 on Linux and macOS)" % config_file())
+    state = plugin_state()
+    if state == "unset":
+        return ("the owl plugin has no address and token in Claude Code. Set them with %s "
+                "(the same settings the owl MCP server uses), then run this again." % CONFIGURE)
+    if state == "no-hook":
+        return ("Claude Code did not hand the plugin's settings to the tunnel: its hook did "
+                "not run (hooks switched off, Claude Code older than the plugin, or on "
+                "Windows no Git Bash). Check the settings with %s, or %s." % (CONFIGURE, own))
+    return "no address and token for the tunnel: %s, or export OWL_URL and OWL_TOKEN." % own
 
 
 def session():
-    url, token, _, problem = find_credentials()
+    global CREDENTIAL_SOURCE
+    url, token, source, problem = find_credentials()
     if problem:
         fail(problem + ". Nothing was sent.")
     if not url or not token:
-        fail(
-            "no address and token for the tunnel. The plugin settings of Claude Code "
-            "reach its MCP server, not this script. Write OWL_URL=https://... and "
-            "OWL_TOKEN=owl_pat_... on two lines into %s (only you may read it: "
-            "chmod 600 on Linux and macOS), or export OWL_URL and OWL_TOKEN." % config_file()
-        )
+        fail(missing_message())
+    CREDENTIAL_SOURCE = source
     if not owl_mcp._token_ok(token):
         fail("the token cannot be sent as an HTTP header.")
     try:
@@ -273,8 +320,11 @@ def owl_message(status, parsed):
             if isinstance(value, str) and value and "owl_pat_" not in value:
                 return value
     if status in (401, 403):
-        return ("owl refused the call (%d): the token is wrong, expired or revoked, lacks "
-                "the scope, or the account may not open this database" % status)
+        message = ("owl refused the call (%d): the token is wrong, expired or revoked, lacks "
+                   "the scope, or the account may not open this database" % status)
+        if status == 401 and CREDENTIAL_SOURCE == "plugin":
+            message += ". A new token goes in with %s" % CONFIGURE
+        return message
     return "owl answered HTTP %d" % status
 
 
@@ -315,12 +365,15 @@ def run_check():
         "pythonOk": sys.version_info[:2] >= MIN_PYTHON,
         "platform": platform_name(),
         "credentials": source or "missing",
+        "pluginSettings": plugin_state(),
         "configFile": str(config_file()),
         "configProblem": problem,
         "stateDir": state,
         "stateDirOk": state_ok,
         "clients": clients,
     }
+    if not source and not problem:
+        report["fix"] = missing_message()
     if url and token:
         try:
             checked, _ = owl_mcp.endpoint(url)
@@ -1066,7 +1119,31 @@ def show_status():
     emit(rows)
 
 
+def take_plugin_data(argv):
+    """Remove --plugin-data <dir> (anywhere) from argv; an unfilled placeholder counts as unset."""
+    global PLUGIN_DATA
+    rest = [argv[0]]
+    index = 1
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "--plugin-data" and index + 1 < len(argv):
+            value = argv[index + 1]
+            index += 2
+        elif arg.startswith("--plugin-data="):
+            value = arg.split("=", 1)[1]
+            index += 1
+        else:
+            rest.append(arg)
+            index += 1
+            continue
+        value = owl_mcp._real(value)
+        # an unfilled ${CLAUDE_PLUGIN_DATA} that a shell expanded to nothing
+        PLUGIN_DATA = value if value and value not in ("/", "\\") else None
+    return rest
+
+
 def main(argv):
+    argv = take_plugin_data(argv)
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         sys.stderr.write(__doc__)
         return 0 if len(argv) > 1 else 1
