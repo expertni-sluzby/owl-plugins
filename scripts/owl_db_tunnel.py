@@ -949,8 +949,15 @@ def open_access():
         waited += 0.1
     if not isinstance(ready, dict) or not ready.get("localPort"):
         reason = ready.get("error") if isinstance(ready, dict) else None
-        if process.poll() is None:
+        # Wait for the bridge to end: Windows keeps an open log file from deletion.
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
             stop_process(process.pid)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
         log_path = directory / "bridge.log"
         detail = reason or ("the bridge did not report ready; see %s" % log_path)
         if reason:
