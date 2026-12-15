@@ -20,8 +20,9 @@ runs the plugin's MCP server — and adds five skills and a check:
 - **Status.** What runs where, whether it is healthy, and owl's readiness
   checks, with what to do about a failing one.
 - **Database tunnel.** Open a time-limited tunnel from this computer to a
-  PostgreSQL, MySQL or MS SQL Server database owl knows, use it, and close it.
-  The tunnel token and the temporary password stay on this computer. Needs
+  PostgreSQL, MySQL or MS SQL Server database owl knows, or to a Garage (S3)
+  storage owl runs, use it, and close it. The tunnel token and the temporary
+  password (for Garage: the temporary secret key) stay on this computer. Needs
   Python 3.8 or newer here. In Claude Code it uses the plugin's settings; in
   Grok and elsewhere the address and the token in a file of yours (see
   [The database tunnel](#the-database-tunnel)).
@@ -41,7 +42,8 @@ See [Privacy](#privacy) for what the plugin sends and where.
 - Only for the **database tunnel**: Python 3.8 or newer (standard library
   only; on Windows `py -3` or `python`), and a client for the database if the
   assistant is to run queries (`psql`, `mysql` or `sqlcmd`; any GUI client works
-  too). The tunnel skill checks this first and asks before it installs
+  too). A Garage storage needs no client: `scripts/owl_s3.py` lists, downloads
+  and uploads its files with Python alone (the AWS CLI works too). The tunnel skill checks this first and asks before it installs
   anything.
 - Only for the **manifest check**, optional: `sh` and `curl` (Git Bash on
   Windows), and `jq` or `python3`. Without them the check is skipped.
@@ -303,6 +305,15 @@ the access expires.
    That works too, but then every command of the session can read the token.
 3. A client, if the assistant is to run queries: `psql`, `mysql` or `sqlcmd`.
    Any other program can connect to the printed local port instead.
+
+**A Garage storage (S3).** The same `open` with a Garage service's target
+gives a local S3 endpoint and, with a level, a temporary access key: READ
+reads, WRITE also writes and deletes, OWNER also changes bucket settings; no
+level creates a bucket. `scripts/owl_s3.py <access id> ls | get | put | rm |
+head | buckets` uses it with Python's standard library only. The secret key
+stays in the access's own folder, together with an AWS CLI profile for this
+access (`awsCli` in the answer). Garage itself refuses the key when the access
+ends.
 
 `python3 -I scripts/owl_db_tunnel.py check` (on Windows `py -3 -I …`) reports
 what is missing without showing the token; the skill runs it first. The

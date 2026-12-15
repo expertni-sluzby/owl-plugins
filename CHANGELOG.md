@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0
+
+- Garage (S3) storage through the same tunnel. An owl newer than 1.0.59 opens an
+  access to a Garage service it runs: the local port leads to its S3 API, and a
+  level gives a temporary access key (READ, WRITE, OWNER; never bucket
+  creation). `open` writes the key into the access's own folder (`s3.json`,
+  and an AWS CLI profile used by `awsCli`) and never prints the secret.
+- New `scripts/owl_s3.py`: a client with no dependencies (Python's standard
+  library, AWS Signature V4) — `buckets`, `ls`, `get`, `put`, `rm`, `head`.
+- `check` lists the AWS CLI (`aws`) among the clients; it is optional.
+
 ## 0.7.0
 
 - Database tunnel in Claude Code: no second login. The tunnel uses the
