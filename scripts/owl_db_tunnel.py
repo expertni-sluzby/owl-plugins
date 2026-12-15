@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open, use and close a temporary database tunnel on this computer.
+"""Open, use and close a temporary database (or Garage storage) tunnel on this computer.
 
 owl returns the tunnel token and the temporary password sealed to the personal
 API token. This script opens the seal here and starts a small bridge of its
@@ -41,6 +41,11 @@ or a component of the project's own chart (tunnel only, no level):
 
   {"appInstanceId":"<uuid>","chartComponentId":"<uuid>","ttlMinutes":60,"reason":"..."}
 
+A Garage (S3 object storage) service opens the same way (targetType
+INFRA_SERVICE): the local port leads to its S3 API, and a level gives a
+temporary access key. owl_s3.py, next to this script, reads and writes its
+files through the access (ls, get, put, rm, head, buckets).
+
 A token limited to selected applications cannot call these paths: owl's
 address does not name the application.
 """
@@ -71,8 +76,12 @@ import owl_seal  # noqa: E402
 
 MIN_PYTHON = (3, 8)
 WINDOWS = sys.platform.startswith("win")
-DEFAULT_PORTS = {"POSTGRES": 15432, "MYSQL": 13306, "MSSQL": 11433}
-CLIENTS = {"POSTGRES": "psql", "MYSQL": "mysql", "MSSQL": "sqlcmd"}
+DEFAULT_PORTS = {"POSTGRES": 15432, "MYSQL": 13306, "MSSQL": 11433, "GARAGE": 13900}
+# GARAGE: the AWS CLI is optional — owl_s3.py, next to this script, needs nothing but Python.
+CLIENTS = {"POSTGRES": "psql", "MYSQL": "mysql", "MSSQL": "sqlcmd", "GARAGE": "aws"}
+S3_SCRIPT = Path(__file__).resolve().parent / "owl_s3.py"
+# The S3 region of owl's Garage chart (garage.toml s3_region); SigV4 signs with it.
+GARAGE_REGION = "garage"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 # owl's container buffers 64 KiB of a binary frame; a smaller frame stays whole.
 FRAME_BYTES = 32 * 1024
@@ -837,10 +846,48 @@ def ps_quote(value):
     return "'" + value.replace("'", "''") + "'"
 
 
+def python_command():
+    """This Python, quoted for a shell and for PowerShell."""
+    return shell_quote(sys.executable), "& " + ps_quote(sys.executable)
+
+
+def storage_commands(directory, port, bucket, key_id, secret_key):
+    """Garage (S3): the built-in client owl_s3.py, and the AWS CLI with files of this access only."""
+    endpoint = "http://127.0.0.1:%d" % port
+    if not secret_key:
+        line = "aws --endpoint-url %s s3 ls" % endpoint
+        return {"connect": line, "awsCli": line}, None
+    access = {"host": "127.0.0.1", "port": port, "region": GARAGE_REGION, "bucket": bucket or "",
+              "accessKeyId": key_id, "secretAccessKey": secret_key}
+    secret = directory / "s3.json"
+    write_private(secret, json.dumps(access) + "\n", 0o600)
+    credentials = directory / "aws-credentials"
+    write_private(credentials, "[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n"
+                  % (key_id, secret_key), 0o600)
+    config = directory / "aws-config"
+    write_private(config, "[default]\nregion = %s\ns3 =\n    addressing_style = path\n" % GARAGE_REGION, 0o600)
+    grant_id = directory.name
+    sh_python, ps_python = python_command()
+    listing = (" s3://%s" % bucket) if bucket else ""
+    commands = {
+        "connect": "%s -I %s %s ls" % (sh_python, shell_quote(str(S3_SCRIPT)), grant_id),
+        "awsCli": "AWS_SHARED_CREDENTIALS_FILE=%s AWS_CONFIG_FILE=%s aws --endpoint-url %s s3 ls%s" % (
+            shell_quote(str(credentials)), shell_quote(str(config)), endpoint, listing),
+    }
+    if WINDOWS:
+        commands["connectPowerShell"] = "%s -I %s %s ls" % (ps_python, ps_quote(str(S3_SCRIPT)), grant_id)
+        commands["awsCliPowerShell"] = (
+            "$env:AWS_SHARED_CREDENTIALS_FILE=%s; $env:AWS_CONFIG_FILE=%s; aws --endpoint-url %s s3 ls%s" % (
+                ps_quote(str(credentials)), ps_quote(str(config)), endpoint, listing))
+    return commands, secret
+
+
 def connect_commands(directory, engine, port, database, user, password):
     """({"connect": sh, "connectPowerShell": ps or absent}, secret file or None)."""
     if password and (not user or "\n" in password or "\r" in password):
         fail("owl's sealed password cannot be stored for the client")
+    if engine == "GARAGE":
+        return storage_commands(directory, port, database, user, password)
     if not password:
         account = user or "<your-database-user>"
         name = database or "<database>"
@@ -1035,13 +1082,26 @@ def open_access():
         "clientFound": bool(shutil.which(client)),
     }
     record.update(commands)
+    if engine == "GARAGE":
+        record["bucket"] = database
+        record["endpoint"] = "http://127.0.0.1:%d" % port
+        record["region"] = GARAGE_REGION
+        record["clientFound"] = True
+        record["awsFound"] = bool(shutil.which("aws"))
     write_private(directory / "state.json", json.dumps(record) + "\n", 0o600)
     public = dict(record)
-    public["note"] = (
-        "The password is not in this output. Run connect as printed%s, or point any "
-        "client at 127.0.0.1:%d. When finished, close this access."
-        % (" (connectPowerShell in PowerShell)" if WINDOWS else "", port)
-    )
+    if engine == "GARAGE":
+        public["note"] = (
+            "The secret key is not in this output. connect lists the bucket with owl_s3.py (ls, get, put, rm, "
+            "head, buckets — see its --help); awsCli uses the AWS CLI with this access's own files. Any S3 "
+            "client works at %s with path-style addressing and region %s. When finished, close this access."
+            % (public["endpoint"], GARAGE_REGION))
+    else:
+        public["note"] = (
+            "The password is not in this output. Run connect as printed%s, or point any "
+            "client at 127.0.0.1:%d. When finished, close this access."
+            % (" (connectPowerShell in PowerShell)" if WINDOWS else "", port)
+        )
     emit(public)
 
 
@@ -1112,7 +1172,8 @@ def show_status():
         if not record:
             continue
         row = {key: record.get(key) for key in (
-            "grantId", "localPort", "engine", "targetLabel", "expiresAt", "user", "connect", "connectPowerShell")
+            "grantId", "localPort", "engine", "targetLabel", "expiresAt", "user", "bucket", "connect",
+            "connectPowerShell", "awsCli", "awsCliPowerShell")
             if key in record}
         row["bridgeRunning"] = bridge_alive(child)
         rows.append(row)

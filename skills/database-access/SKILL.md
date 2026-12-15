@@ -1,12 +1,14 @@
 ---
-description: Open a temporary tunnel from this computer to a PostgreSQL, MySQL or MS SQL Server database in owl, use it, and close it again. Use when the user wants to connect to a database owl runs, query it, load data, or close that access.
+description: Open a temporary tunnel from this computer to a PostgreSQL, MySQL or MS SQL Server database, or a Garage (S3) storage, in owl, use it, and close it again. Use when the user wants to connect to a database owl runs, query it, load data, read or upload files of an owl storage, or close that access.
 argument-hint: "[application or database]"
 ---
 
 # Temporary database access
 
 owl can open a time-limited tunnel to a PostgreSQL, MySQL or MS SQL Server
-database and, where it can, a temporary account. The tunnel listens on this
+database and, where it can, a temporary account. A Garage service (owl's S3
+object storage) opens the same way: the tunnel leads to its S3 API, and a
+level gives a temporary access key (section 6). The tunnel listens on this
 computer. A super admin must have switched the feature on (Settings, Database
 access). The account that owns the token must be an admin of the application,
 or an admin of every application bound to a shared service.
@@ -105,7 +107,8 @@ settings), `environment` or `file`. Act on it:
 - `stateDirOk` is false: suggest `OWL_TUNNEL_STATE_DIR` set to a directory of
   the user's.
 - `clients`: the program for the engine (`psql` for PostgreSQL, `mysql` for
-  MySQL, `sqlcmd` for MS SQL Server). A missing client does not stop the
+  MySQL, `sqlcmd` for MS SQL Server, `aws` for Garage — optional there: the
+  plugin's own `owl_s3.py` needs only Python). A missing client does not stop the
   tunnel: the user can point any program, a GUI included, at
   `127.0.0.1:<localPort>`. When you are to run queries yourself, offer:
 
@@ -114,6 +117,7 @@ settings), `environment` or `file`. Act on it:
 | `psql` | `winget install --id PostgreSQL.PostgreSQL.17 -e` (the installer offers "Command Line Tools" alone) | `brew install libpq && brew link --force libpq` | `sudo apt install postgresql-client` |
 | `mysql` | `winget install --id Oracle.MySQL -e` | `brew install mysql-client` | `sudo apt install mysql-client` (or `mariadb-client`) |
 | `sqlcmd` | `winget install --id Microsoft.Sqlcmd -e` | `brew install sqlcmd` | the `go-sqlcmd` package from Microsoft's apt repository |
+| `aws` | `winget install --id Amazon.AWSCLI -e` | `brew install awscli` | `sudo apt install awscli` (Debian) or `sudo snap install aws-cli --classic` (Ubuntu) |
 
 Package names change. When an install command fails, look the package up
 (`winget search`, `brew search`, `apt search`) rather than guessing another.
@@ -154,7 +158,11 @@ A component of the project's own chart has no level:
 ```
 
 The script tries the tunnel once before it answers, so a refused token, a TLS
-problem or a proxy shows here; the access is then closed again. The answer has
+problem or a proxy shows here; the access is then closed again.
+
+The first access with a level to an older Garage service may answer that owl
+has just switched on its admin API and Garage restarts once. Nothing was
+opened: wait a minute and run the same `open` again. The answer has
 `localPort`, `user`, `connect`, `client`, `clientFound` and `expiresAt`, on
 Windows also `connectPowerShell`. It does not have the password. Tell the user
 the port and when the access ends. Run `connect` in a POSIX shell (Git Bash
@@ -173,3 +181,36 @@ repeat owl's message and stop. Do not try to work around it.
 no longer needs, including one whose bridge is no longer running: the access
 in owl stays until it is revoked or it expires. The bridge also stops by itself
 when the access expires.
+
+## 6. Garage storage (S3)
+
+A Garage target has `engine` `GARAGE`; its `database` is the bucket. Levels:
+`READ` lists and downloads, `WRITE` also uploads and deletes, `OWNER` also
+changes bucket settings. No level creates a bucket, and the key covers the
+buckets that exist when the access opens. Without a level the user signs with
+an S3 key of their own.
+
+The `open` answer has `bucket`, `endpoint`, `region`, `user` (the access key
+id, not secret), `connect` (lists the bucket with the plugin's own client) and
+`awsCli` (the same with the AWS CLI; `awsFound` says whether it is
+installed). On Windows also `connectPowerShell` and `awsCliPowerShell`. The
+secret key is in a file of the access only; never read it.
+
+The plugin's client is `owl_s3.py`, next to the tunnel script, called with
+the same Python and the access id:
+
+```bash
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_s3.py" <grantId> ls [<prefix>] [--max N]
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_s3.py" <grantId> get <key> [<local file> | -]
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_s3.py" <grantId> put <local file | -> <key>
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_s3.py" <grantId> rm <key>
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_s3.py" <grantId> head <key>
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_s3.py" <grantId> buckets
+```
+
+A plain key is in the access's own bucket; `s3://<bucket>/<key>` names
+another bucket the key may use. Ask before `put` overwrites an object or
+`rm` deletes one: show the key first. A `403 AccessDenied` usually means the
+level does not allow the action, or the access has ended.
+
+Close the access as in section 5 when the work is done.

@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import owl_seal  # noqa: E402
 import owl_db_tunnel  # noqa: E402
+import owl_s3  # noqa: E402
 
 SCRIPT = ROOT / "scripts" / "owl_db_tunnel.py"
 TOKEN = "owl_pat_test-vector"
@@ -196,6 +197,36 @@ def unit_checks():
         "parse failed",
     )
 
+    # Signature V4 against the two GET examples in AWS's S3 documentation (a header, a query).
+    import datetime
+    example = {"host": "examplebucket.s3.amazonaws.com", "port": None, "region": "us-east-1",
+               "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+               "secretAccessKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}
+    when = datetime.datetime(2013, 5, 24, tzinfo=datetime.timezone.utc)
+    get = owl_s3.signed_headers(example, "GET", "/test.txt", {}, owl_s3.EMPTY_SHA256, {"Range": "bytes=0-9"}, when)
+    listing = owl_s3.signed_headers(example, "GET", "/", {"max-keys": "2", "prefix": "J"}, owl_s3.EMPTY_SHA256,
+                                    None, when)
+    failed += not check(
+        "the S3 client signs AWS's documented GET Object and list examples to their signatures",
+        get["authorization"].endswith("f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
+        and listing["authorization"].endswith("34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"),
+        "%s %s" % (get["authorization"][-64:], listing["authorization"][-64:]),
+    )
+    failed += not check(
+        "object paths are path-style and encoded once, slashes kept",
+        owl_s3.object_path("files", "dir one/ž.txt") == "/files/dir%20one/%C5%BE.txt"
+        and owl_s3.object_path("files") == "/files",
+        owl_s3.object_path("files", "dir one/ž.txt"),
+    )
+    own = {"bucket": "files"}
+    failed += not check(
+        "a plain key is the access's own bucket, s3:// names another",
+        owl_s3.split_target(own, "a/b.txt") == ("files", "a/b.txt")
+        and owl_s3.split_target(own, "s3://other/x/y") == ("other", "x/y")
+        and owl_s3.split_target(own, "", allow_empty_key=True) == ("files", ""),
+        "split failed",
+    )
+
     # Windows paths and commands, computed here with the module switched to Windows.
     saved = dict(os.environ)
     work = Path(tempfile.mkdtemp(prefix="owl-win-"))
@@ -224,6 +255,19 @@ def unit_checks():
             and all("p'w" not in value and "p%w" not in value for value in list(pg.values()) + list(ms.values()))
             and "p'w" in pg_secret.read_text(),
             "%r %r %r %r" % (pg, my, ms, script),
+        )
+        storage = work / GRANT
+        storage.mkdir()
+        s3, s3_secret = owl_db_tunnel.connect_commands(storage, "GARAGE", 13900, "files", "owl-access-a-1", "S3CRET")
+        failed += not check(
+            "on Windows a Garage access gets the built-in client and the AWS CLI in both shells, no secret in them",
+            s3_secret.name == "s3.json" and json.loads(s3_secret.read_text())["secretAccessKey"] == "S3CRET"
+            and s3["connectPowerShell"].startswith("& '") and "owl_s3.py" in s3["connectPowerShell"]
+            and GRANT in s3["connect"] and "$env:AWS_CONFIG_FILE=" in s3["awsCliPowerShell"]
+            and "s3://files" in s3["awsCli"] and all("S3CRET" not in value for value in s3.values())
+            and "S3CRET" in (storage / "aws-credentials").read_text()
+            and "addressing_style = path" in (storage / "aws-config").read_text(),
+            "%r" % s3,
         )
     finally:
         owl_db_tunnel.WINDOWS = sys.platform.startswith("win")
@@ -395,7 +439,7 @@ def main():
         failed += not check(
             "check reports Python, the settings source and the clients without the token",
             report.get("pythonOk") is True and report.get("credentials") == "file" and report.get("ready") is True
-            and set(report.get("clients", {})) == {"psql", "mysql", "sqlcmd"} and TOKEN not in checked.stdout.decode(),
+            and set(report.get("clients", {})) == {"psql", "mysql", "sqlcmd", "aws"} and TOKEN not in checked.stdout.decode(),
             "code %s out %r err %r" % (checked.returncode, checked.stdout, checked.stderr),
         )
 
@@ -519,6 +563,44 @@ def main():
             leaked.returncode == 1 and b"LEAKED-TOKEN" not in leaked.stdout + leaked.stderr
             and any(path.endswith("/revoke") for path in owl.paths),
             "code %s stdout %r stderr %r paths %s" % (leaked.returncode, leaked.stdout, leaked.stderr, owl.paths),
+        )
+
+        # a Garage (S3) access: the key and its secret go into files of this access only
+        garage_grant = dict(created["grant"], engine="GARAGE", roleName="owl-access-reader-0a1b2c3d",
+                            targetDatabase="files", targetLabel="files")
+        owl.create_body = {"grant": garage_grant, "credentials": SEALED}
+        owl.paths.clear()
+        storage_run = run(["open"], env, '{"targetType":"INFRA_SERVICE","targetId":"%s","level":"READ",'
+                                         '"reason":"look"}' % GRANT)
+        out, err = storage_run.stdout.decode(), storage_run.stderr.decode()
+        storage = json.loads(out) if storage_run.returncode == 0 and out else {}
+        s3_file = state / "s3.json"
+        s3_access = json.loads(s3_file.read_text()) if s3_file.is_file() else {}
+        failed += not check(
+            "a Garage access prints the endpoint, the bucket and the commands, and keeps the secret key in files",
+            storage_run.returncode == 0 and storage.get("engine") == "GARAGE" and storage.get("bucket") == "files"
+            and storage.get("endpoint") == "http://127.0.0.1:%s" % storage.get("localPort")
+            and storage.get("region") == "garage" and "owl_s3.py" in storage.get("connect", "")
+            and "aws --endpoint-url" in storage.get("awsCli", "")
+            and PASSWORD not in out + err and TUNNEL not in out + err and TOKEN not in out + err
+            and s3_access.get("secretAccessKey") == PASSWORD and s3_access.get("accessKeyId") == "owl-access-reader-0a1b2c3d"
+            and s3_access.get("port") == storage.get("localPort")
+            and (windows or stat.S_IMODE(s3_file.stat().st_mode) == 0o600),
+            "code %s stdout %r stderr %r" % (storage_run.returncode, out, err),
+        )
+        missing_access = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "owl_s3.py"),
+                                         "22222222-2222-4222-8222-222222222222", "ls"],
+                                        capture_output=True, env=env, timeout=60)
+        failed += not check(
+            "the S3 client refuses an access this computer has not opened",
+            missing_access.returncode == 1 and b"no open storage access" in missing_access.stderr,
+            "code %s err %r" % (missing_access.returncode, missing_access.stderr),
+        )
+        closed_storage = run(["close", GRANT], env)
+        failed += not check(
+            "closing the Garage access removes its key files",
+            closed_storage.returncode == 0 and not state.exists(),
+            "code %s err %r" % (closed_storage.returncode, closed_storage.stderr),
         )
     finally:
         owl.shutdown()
