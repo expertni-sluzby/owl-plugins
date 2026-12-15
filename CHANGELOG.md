@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.6.0
+
+- Claude Code and Grok connect to owl over HTTP again, with nothing installed
+  locally: Claude Code through `.mcp.json` and its plugin settings, Grok
+  through `.grok-plugin/plugin.json` (`grok.mcp.json`) and `OWL_URL` /
+  `OWL_TOKEN`. Python is no longer needed to use the plugin; on Windows the
+  `python3` command of 0.4 and 0.5 often did not exist, and the plugin did not
+  connect. `scripts/owl_mcp.py` stays for a harness that only starts stdio
+  servers.
+- Database tunnel:
+  - The tunnel did not get the address and the token in Claude Code: the
+    plugin settings reach the MCP server and hooks, never a command Claude
+    runs. The script now reads `OWL_URL` and `OWL_TOKEN` from the environment
+    or from a settings file only you can read (`~/.config/owl/env`,
+    `%APPDATA%\owl\env`, or `OWL_CONFIG_FILE`), without exporting the token
+    to the session.
+  - No `websocat` any more: the script has its own WebSocket bridge (standard
+    library). It honours `HTTPS_PROXY`, pings an idle connection, tries the
+    tunnel once at open, and stops when the access expires.
+  - WSL: a `XDG_RUNTIME_DIR` that does not exist no longer crashes the script;
+    the state goes to `~/.local/state/owl/db-tunnels`.
+  - Windows: `close` no longer fails on `os.killpg`, `status` no longer
+    terminates the bridge, the bridge outlives the command that started it,
+    the state lives in `%LOCALAPPDATA%`, and each connect command also comes
+    in a PowerShell form (`connectPowerShell`; `sqlcmd` through a `.cmd`).
+  - New `check` command, run first by the skill: Python, the settings file and
+    its permissions, TLS to owl (with the macOS certificate hint), and which
+    database clients are installed. The skill finds Python as `python3`,
+    `python` or `py -3`, and offers install commands only with the user's yes.
+  - The skill shows owl's `label` for a target (it said `targetLabel`).
+- README: requirements per feature, and a section on the database tunnel.
+- CI runs the tests on Linux and, for the tunnel and the stdio bridge, on
+  Windows.
+
 ## 0.5.0
 
 - README: how to use the plugin in Claude Code, in Grok, and in another

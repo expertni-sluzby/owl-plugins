@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "owl": {
+      "type": "http",
+      "url": "${OWL_URL}/api/mcp",
+      "headers": {
+        "Authorization": "Bearer ${OWL_TOKEN}"
+      }
+    }
+  }
+}

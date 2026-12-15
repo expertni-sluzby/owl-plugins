@@ -1,0 +1,14 @@
+{
+  "name": "owl-plugins",
+  "owner": {
+    "name": "expertni-sluzby"
+  },
+  "description": "Plugins for owl, a Kubernetes deployment platform. The same plugin runs in Claude Code, Grok, and any harness that starts its MCP server.",
+  "plugins": [
+    {
+      "name": "owl",
+      "source": "./",
+      "description": "Prepare a project for owl through its .owl-manifest.yaml, deploy and stop releases and project environments, change an application's domains and environment variables, read the status and readiness of your applications, and open a temporary database tunnel on this computer."
+    }
+  ]
+}

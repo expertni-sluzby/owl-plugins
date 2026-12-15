@@ -1,0 +1,21 @@
+{
+  "name": "owl",
+  "version": "0.6.0",
+  "description": "Use owl, a Kubernetes deployment platform, from Claude Code, Grok, or another harness that runs this plugin: prepare a project for owl through its .owl-manifest.yaml, deploy and stop releases and project environments, change an application's domains and environment variables, read the status and readiness of your applications, and open a temporary database tunnel on this computer.",
+  "author": {
+    "name": "expertni-sluzby",
+    "url": "https://github.com/expertni-sluzby"
+  },
+  "homepage": "https://github.com/expertni-sluzby/owl-plugins",
+  "repository": "https://github.com/expertni-sluzby/owl-plugins",
+  "keywords": [
+    "owl",
+    "kubernetes",
+    "deployment",
+    "argocd",
+    "mcp",
+    "manifest"
+  ],
+  "license": "MIT",
+  "mcpServers": "./grok.mcp.json"
+}

@@ -1,0 +1,39 @@
+# The plugin's own tests. Linux runs all three; Windows runs the database
+# tunnel end to end (its own bridge, the settings file under %APPDATA%, the
+# state under %LOCALAPPDATA%, the detached bridge and its stop) and the stdio
+# bridge. Python comes with the runner image; no third-party action runs.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: database tunnel
+        run: python tests/db-tunnel-test.py
+      - name: MCP configs and stdio bridge
+        run: python tests/mcp-proxy-test.py
+      - name: manifest check hook
+        if: runner.os == 'Linux'
+        run: sh tests/hook-test.sh

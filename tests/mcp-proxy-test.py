@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Tests scripts/owl_mcp.py against a local stand-in of owl's POST /api/mcp.
 
-Nothing leaves 127.0.0.1. When `grok` is on PATH, one more check installs a
-throwaway copy of this plugin under a temporary GROK_HOME and asks
-`grok mcp doctor` to complete the handshake through .mcp.json.
+The bridge is for a harness that can only start a stdio server; Claude Code
+and Grok connect over HTTP (.mcp.json, .grok-plugin/plugin.json), which the
+config checks pin. Nothing leaves 127.0.0.1. When `grok` is on PATH, one more
+check installs a throwaway copy of the plugin's manifests under a temporary
+GROK_HOME and asks `grok mcp doctor` to complete the handshake over HTTP.
 """
 
 import json
@@ -171,6 +173,10 @@ def run_proxy(env, payload, framing="ndjson"):
 
 def base_env(url):
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONNOUSERSITE": "1"}
+    # Windows sockets do not start without SYSTEMROOT; keep what the OS needs, no settings.
+    for name in ("SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP"):
+        if name in os.environ:
+            env[name] = os.environ[name]
     if url:
         env["OWL_URL"] = url
         env["OWL_TOKEN"] = TOKEN
@@ -298,6 +304,7 @@ def main():
     )
 
     owl.shutdown()
+    config_checks()
     grok_doctor()
     print()
     if failures:
@@ -305,6 +312,39 @@ def main():
         return 1
     print("all mcp proxy tests passed")
     return 0
+
+
+def config_checks():
+    """Claude Code and Grok reach owl over HTTP, with no local program."""
+    claude = json.loads((ROOT / ".mcp.json").read_text())["mcpServers"]["owl"]
+    grok_manifest = json.loads((ROOT / ".grok-plugin" / "plugin.json").read_text())
+    claude_manifest = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
+    grok = json.loads((ROOT / grok_manifest["mcpServers"]).read_text())["mcpServers"]["owl"]
+    check(
+        "Claude Code's .mcp.json is HTTP with the plugin settings, and starts no program",
+        claude == {
+            "type": "http",
+            "url": "${user_config.owl_url}/api/mcp",
+            "headers": {"Authorization": "Bearer ${user_config.owl_token}"},
+        },
+        json.dumps(claude),
+    )
+    check(
+        "Grok's manifest points at an HTTP server read from OWL_URL and OWL_TOKEN",
+        grok == {
+            "type": "http",
+            "url": "${OWL_URL}/api/mcp",
+            "headers": {"Authorization": "Bearer ${OWL_TOKEN}"},
+        },
+        json.dumps(grok),
+    )
+    same = all(grok_manifest.get(key) == claude_manifest.get(key) for key in ("name", "version", "description"))
+    index = [ROOT / ".claude-plugin" / "marketplace.json", ROOT / ".grok-plugin" / "marketplace.json"]
+    check(
+        "the Grok manifest and index match Claude Code's",
+        same and index[0].read_text() == index[1].read_text(),
+        "name, version, description or marketplace.json differ",
+    )
 
 
 def grok_doctor():
@@ -318,18 +358,11 @@ def grok_doctor():
     home = tempfile.mkdtemp(prefix="owl-grok-home-")
     plugin = tempfile.mkdtemp(prefix="owl-grok-plugin-")
     try:
-        spec = json.loads((ROOT / ".mcp.json").read_text())
-        entry = spec["mcpServers"]["owl"]
         plugin_path = Path(plugin)
-        (plugin_path / ".claude-plugin").mkdir()
-        (plugin_path / ".claude-plugin" / "plugin.json").write_text(json.dumps({
-            "name": "owlbridge",
-            "version": "0.0.0",
-            "description": "doctor probe",
-        }))
-        (plugin_path / "scripts").mkdir()
-        shutil.copy(PROXY, plugin_path / "scripts" / "owl_mcp.py")
-        (plugin_path / ".mcp.json").write_text(json.dumps({"mcpServers": {"owlbridge": entry}}))
+        for folder in (".claude-plugin", ".grok-plugin"):
+            shutil.copytree(ROOT / folder, plugin_path / folder)
+        for name in (".mcp.json", "grok.mcp.json"):
+            shutil.copy(ROOT / name, plugin_path / name)
         sock = str(Path(home) / "leader.sock")
         env = os.environ.copy()
         env["GROK_HOME"] = home
@@ -340,23 +373,26 @@ def grok_doctor():
             env=env, capture_output=True, text=True, timeout=60,
         )
         doctor = subprocess.run(
-            [grok, "--leader-socket", sock, "mcp", "doctor", "owlbridge", "--json"],
+            [grok, "--leader-socket", sock, "mcp", "doctor", "owl", "--json"],
             env=env, capture_output=True, text=True, timeout=60,
         )
         healthy = False
+        target = ""
         detail = doctor.stderr[-500:]
         try:
             data = json.loads(doctor.stdout)
             for server in data.get("servers", []):
-                if server.get("name") == "owlbridge":
+                if server.get("name") == "owl" and server.get("source") == "plugin: owl":
                     healthy = bool(server.get("healthy"))
+                    target = server.get("target", "")
                     detail = json.dumps(server.get("checks"))[:500]
         except json.JSONDecodeError:
             detail = doctor.stdout[:500] + doctor.stderr[:500]
         auths = [hit.get("auth") for hit in owl.hits]
         check(
-            "grok mcp doctor completes the handshake through .mcp.json",
-            installed.returncode == 0 and healthy and auths and all(item == "Bearer " + TOKEN for item in auths) and TOKEN not in doctor.stderr,
+            "grok mcp doctor reaches owl over HTTP through .grok-plugin, without Python",
+            installed.returncode == 0 and healthy and target.endswith(":%d/api/mcp" % owl.port)
+            and auths and all(item == "Bearer " + TOKEN for item in auths) and TOKEN not in doctor.stderr,
             "install %s doctor %s detail %s hits %s" % (installed.returncode, doctor.returncode, detail, len(owl.hits)),
         )
     finally:
