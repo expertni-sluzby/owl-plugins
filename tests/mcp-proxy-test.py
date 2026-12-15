@@ -173,6 +173,10 @@ def run_proxy(env, payload, framing="ndjson"):
 
 def base_env(url):
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONNOUSERSITE": "1"}
+    # Windows sockets do not start without SYSTEMROOT; keep what the OS needs, no settings.
+    for name in ("SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP"):
+        if name in os.environ:
+            env[name] = os.environ[name]
     if url:
         env["OWL_URL"] = url
         env["OWL_TOKEN"] = TOKEN
