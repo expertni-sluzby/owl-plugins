@@ -255,7 +255,8 @@ from the settings file in [The database tunnel](#the-database-tunnel).
   (`~/.claude/plugins/data/owl-owl-plugins/`), readable only by you and
   rewritten before every run, so a changed token applies at once. The skill
   passes that folder to the script. The token is not put into the environment
-  of other commands. The hook needs `sh` (Git Bash on Windows). In Grok and
+  of other commands. The hook runs in `sh` (Git Bash on Windows) before a Bash
+  command, and as PowerShell before a PowerShell command. In Grok and
   other harnesses the tunnel reads `OWL_URL` and `OWL_TOKEN` from the
   environment, and otherwise from its settings file.
 
@@ -403,7 +404,7 @@ on Linux, and the tunnel and bridge tests on Windows too.
 | `import_manifest`: 409 | owl cannot start an onboarding now (a `/setup` item is missing), owl could not read the repository, or an application name in the manifest is taken. |
 | `/mcp` shows `owl` failed to connect | In Claude Code, check `owl_url` (no trailing slash, no `/api/mcp` at the end). In Grok, check `OWL_URL` the same way, and that `OWL_TOKEN` is set in the environment Grok was started from. |
 | Tunnel: "the owl plugin has no address and token in Claude Code" | Set them with `/plugin configure owl@owl-plugins`. |
-| Tunnel: "Claude Code did not hand the plugin's settings to the tunnel" | The plugin's hook did not run: hooks are off (`disableAllHooks`), Claude Code is older than the plugin, or Windows has no Git Bash. Write the settings file of [The database tunnel](#the-database-tunnel). |
+| Tunnel: "Claude Code did not hand the plugin's settings to the tunnel" | The plugin's hook did not run: hooks are off (`disableAllHooks`), or Claude Code is older than the plugin. Write the settings file of [The database tunnel](#the-database-tunnel). |
 | Tunnel: "no address and token for the tunnel" (Grok, another harness) | Export `OWL_URL` and `OWL_TOKEN`, or write the settings file of [The database tunnel](#the-database-tunnel). |
 | Tunnel: "… can be read by other users" | `chmod 600` the settings file. |
 | Tunnel: `CERTIFICATE_VERIFY_FAILED` on macOS | Python from python.org: run "Install Certificates.command" in its folder under Applications. |
@@ -423,8 +424,8 @@ refused (403), an anonymous call too (401). owl offers no OAuth login.
   keyring we saw it in `.credentials.json` in Claude Code's configuration
   directory. For the database tunnel the plugin keeps a copy in
   `credentials.env` in its data folder, readable only by you, the same way
-  (on macOS that copy is a file, not the Keychain). Uninstalling the plugin
-  removes the folder.
+  (on macOS that copy is a file, not the Keychain).
+  `claude plugin uninstall` removes the folder, unless you pass `--keep-data`.
 - Never commit the token or put it in a project's `.mcp.json`. This plugin's
   `.mcp.json` holds only placeholders. In Grok the token stays in `OWL_TOKEN`
   in the environment, not in `config.toml`.

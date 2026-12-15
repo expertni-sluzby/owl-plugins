@@ -253,8 +253,8 @@ def missing_message():
                 "(the same settings the owl MCP server uses), then run this again." % CONFIGURE)
     if state == "no-hook":
         return ("Claude Code did not hand the plugin's settings to the tunnel: its hook did "
-                "not run (hooks switched off, Claude Code older than the plugin, or on "
-                "Windows no Git Bash). Check the settings with %s, or %s." % (CONFIGURE, own))
+                "not run (hooks switched off, or Claude Code older than the plugin). "
+                "Check the settings with %s, or %s." % (CONFIGURE, own))
     return "no address and token for the tunnel: %s, or export OWL_URL and OWL_TOKEN." % own
 
 

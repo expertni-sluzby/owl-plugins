@@ -5,7 +5,9 @@
 - Database tunnel in Claude Code: no second login. The tunnel uses the
   address and token from the plugin's settings (`/plugin configure`), like the
   MCP server. Claude Code gives these to hooks only, so a new `PreToolUse`
-  hook (`scripts/tunnel-credentials.sh`, run only for the tunnel script)
+  hook (`scripts/tunnel-credentials.sh` before a Bash command, an inline
+  PowerShell variant before a PowerShell command, so Windows without Git Bash
+  works too; run only for the tunnel script)
   copies them into `credentials.env` in the plugin's data folder, readable
   only by the user, just before each run. The skill passes that folder as
   `--plugin-data`. The settings file stays for Grok and other harnesses.

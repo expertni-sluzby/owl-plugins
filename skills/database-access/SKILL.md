@@ -89,7 +89,7 @@ settings), `environment` or `file`. Act on it:
   - `pluginSettings` is `unset`: the user sets the address and the token in
     `/plugin`, then owl, then Configure options, and you run `check` again.
   - `pluginSettings` is `no-hook`: the plugin's hook did not run (hooks
-    switched off, an old Claude Code, or Windows without Git Bash). Offer the
+    switched off, or an old Claude Code). Offer the
     settings file below.
   - No `pluginSettings` (another harness): the settings file. The user
     creates `configFile` with two lines, `OWL_URL=https://…` and

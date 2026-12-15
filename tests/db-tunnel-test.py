@@ -233,6 +233,67 @@ def unit_checks():
     return failed
 
 
+def hook_checks(work, env, url):
+    """The two PreToolUse hooks of hooks/hooks.json write what the script reads."""
+    failed = 0
+    windows = sys.platform.startswith("win")
+    hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    by_matcher = {entry["matcher"]: entry["hooks"][0] for entry in hooks}
+    tool_input = json.dumps({"tool_name": "PowerShell", "tool_input": {
+        "command": "py -3 -I C:/plugin/scripts/owl_db_tunnel.py --plugin-data C:/d check"}})
+    other_input = json.dumps({"tool_name": "PowerShell", "tool_input": {"command": "Get-ChildItem"}})
+    expected = "OWL_URL=%s\nOWL_TOKEN=%s\n" % (url, TOKEN)
+
+    def hook_env(data):
+        changed = dict(env)
+        # pwsh makes a missing XDG_RUNTIME_DIR, which the later checks need missing
+        changed.pop("XDG_RUNTIME_DIR", None)
+        changed.update({"CLAUDE_PLUGIN_DATA": str(data), "CLAUDE_PLUGIN_OPTION_OWL_URL": url,
+                        "CLAUDE_PLUGIN_OPTION_OWL_TOKEN": TOKEN})
+        return changed
+
+    def verdict(name, data, done):
+        target = data / "credentials.env"
+        content = target.read_bytes().decode() if target.is_file() else None
+        checked = run(["--plugin-data", str(data), "check"], env)
+        report = json.loads(checked.stdout) if checked.returncode == 0 else {}
+        return check(
+            name,
+            done.returncode == 0 and not done.stdout.strip() and content == expected
+            and report.get("credentials") == "plugin" and report.get("ready") is True
+            and [path.name for path in data.iterdir()] == ["credentials.env"],
+            "code %s out %r err %r content-ok %s report %r" % (
+                done.returncode, done.stdout, done.stderr[-300:], content == expected, report),
+        )
+
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    if shell:
+        command = by_matcher["PowerShell"]["command"]
+        data = work / "ps plugin data"
+        done = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", command],
+                              input=tool_input.encode(), capture_output=True, env=hook_env(data), timeout=120)
+        failed += not verdict("the PowerShell hook writes the plugin's settings for the script, LF and no BOM", data, done)
+        skipped = work / "ps other"
+        subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", command],
+                       input=other_input.encode(), capture_output=True, env=hook_env(skipped), timeout=120)
+        failed += not check("the PowerShell hook writes nothing for another command", not skipped.exists(), "")
+    elif windows:
+        failed += not check("PowerShell is found on Windows", False, "neither pwsh nor powershell on PATH")
+    else:
+        print("skip the PowerShell hook (no pwsh here)")
+
+    if windows:
+        git_sh = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "sh.exe"
+        if git_sh.is_file():
+            data = work / "git bash data"
+            done = subprocess.run([str(git_sh), str(ROOT / "scripts" / "tunnel-credentials.sh")],
+                                  input=tool_input.encode(), capture_output=True, env=hook_env(data), timeout=120)
+            failed += not verdict("the sh hook in Git Bash takes a Windows path and writes the settings", data, done)
+        else:
+            print("skip the sh hook in Git Bash (no %s)" % git_sh)
+    return failed
+
+
 def main():
     failed = unit_checks()
     windows = sys.platform.startswith("win")
@@ -372,6 +433,7 @@ def main():
         )
         settings.write_text("OWL_URL=%s\nOWL_TOKEN=%s\n" % (url, TOKEN))
         plugin_file.unlink()
+        failed += hook_checks(work, env, url)
 
         owl.paths.clear()
         request = '{"targetType":"APP_INSTANCE","targetId":"%s","level":"READ","ttlMinutes":60,"reason":"look"}' % GRANT
