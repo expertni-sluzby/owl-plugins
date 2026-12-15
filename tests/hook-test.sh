@@ -156,5 +156,70 @@ else
   echo "FAIL tracing is on or the token is on curl's command line"; failures=$((failures + 1))
 fi
 
+# --- scripts/tunnel-credentials.sh: the plugin's settings for the tunnel ------------
+creds_hook="$here/../scripts/tunnel-credentials.sh"
+tunnel="$here/../scripts/owl_db_tunnel.py"
+tunnel_cmd='{"tool_name":"Bash","tool_input":{"command":"python3 -I \"/p/scripts/owl_db_tunnel.py\" check"}}'
+# creds <name> <input> <data dir> [env assignments...]: runs the hook; fails on any output
+creds() {
+  k_name=$1 k_input=$2 k_dir=$3; shift 3
+  out=$(printf '%s' "$k_input" | env -i PATH="$work/bin-none" HOME="$work" \
+    CLAUDE_PLUGIN_DATA="$k_dir" "$@" "$work/bin-none/sh" "$creds_hook" 2>&1)
+  code=$?
+  k_ok=yes
+  [ "$code" -eq 0 ] || k_ok="no (exit $code)"
+  [ -z "$out" ] || k_ok="no (output: $out)"
+}
+report() {
+  if [ "$k_ok" = yes ]; then echo "ok   $1"; else echo "FAIL $1: $k_ok"; failures=$((failures + 1)); fi
+}
+mk_bin bin-none chmod mkdir mv
+ptok=owl_pat_plugin_secret
+
+data="$work/plugin data 'x'"
+creds "tunnel hook" "$tunnel_cmd" "$data" CLAUDE_PLUGIN_OPTION_OWL_URL="$url" CLAUDE_PLUGIN_OPTION_OWL_TOKEN="$ptok"
+if [ "$k_ok" = yes ]; then
+  [ "$(cat "$data/credentials.env" 2>/dev/null)" = "OWL_URL=$url
+OWL_TOKEN=$ptok" ] || k_ok="no (file: $(cat "$data/credentials.env" 2>/dev/null | sed 's/owl_pat_.*/owl_pat_.../'))"
+  mode=$(stat -c %a "$data/credentials.env" 2>/dev/null || stat -f %Lp "$data/credentials.env")
+  [ "$mode" = 600 ] || k_ok="no (mode $mode)"
+  ls "$data" | grep -q '\.[0-9]' && k_ok="no (a temporary file was left)"
+fi
+report "tunnel hook: the plugin's settings land in a file only this user reads, nothing printed"
+
+data2="$work/data2"
+creds "other command" '{"tool_name":"Bash","tool_input":{"command":"ls"}}' "$data2" \
+  CLAUDE_PLUGIN_OPTION_OWL_URL="$url" CLAUDE_PLUGIN_OPTION_OWL_TOKEN="$ptok"
+[ -e "$data2" ] && k_ok="no (written for another command)"
+report "tunnel hook: another command writes nothing"
+
+creds "placeholders" "$tunnel_cmd" "$data" 'CLAUDE_PLUGIN_OPTION_OWL_URL=${user_config.owl_url}' \
+  'CLAUDE_PLUGIN_OPTION_OWL_TOKEN=${user_config.owl_token}'
+grep -q owl_pat_ "$data/credentials.env" 2>/dev/null && k_ok="no (the old token stayed)"
+grep -q '^#' "$data/credentials.env" 2>/dev/null || k_ok="no (no marker file)"
+report "tunnel hook: without settings the old token is replaced by a file without values"
+
+creds "newline" "$tunnel_cmd" "$data" CLAUDE_PLUGIN_OPTION_OWL_URL="$url
+OWL_TOKEN=owl_pat_injected" CLAUDE_PLUGIN_OPTION_OWL_TOKEN="$ptok"
+grep -q owl_pat_ "$data/credentials.env" 2>/dev/null && k_ok="no (a value with a newline was written)"
+report "tunnel hook: a value with a line break is not written"
+
+creds "no data dir" "$tunnel_cmd" "" CLAUDE_PLUGIN_OPTION_OWL_URL="$url" CLAUDE_PLUGIN_OPTION_OWL_TOKEN="$ptok"
+report "tunnel hook: without CLAUDE_PLUGIN_DATA it does nothing and exits 0"
+
+if grep -Eq '^[^#]*set -[a-z]*x' "$creds_hook"; then
+  echo "FAIL tunnel hook: tracing is on"; failures=$((failures + 1))
+fi
+
+# hook -> tunnel script: the script uses the copy and never prints the token
+creds "end to end" "$tunnel_cmd" "$data" CLAUDE_PLUGIN_OPTION_OWL_URL="$url" CLAUDE_PLUGIN_OPTION_OWL_TOKEN="$ptok"
+out=$(env -i PATH="$PATH" HOME="$work" XDG_RUNTIME_DIR="$work/none" python3 -I "$tunnel" --plugin-data "$data" check 2>&1)
+case $out in
+  *owl_pat_*) k_ok="no (the token was printed)" ;;
+  *'"credentials":"plugin","pluginSettings":"set"'*) ;;
+  *) k_ok="no (check: $out)" ;;
+esac
+report "tunnel hook + owl_db_tunnel.py check: the address and the token come from the plugin"
+
 echo
 if [ "$failures" -eq 0 ]; then echo "all hook tests passed"; else echo "$failures hook test(s) failed"; exit 1; fi

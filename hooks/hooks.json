@@ -1,5 +1,30 @@
 {
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(*owl_db_tunnel*)",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/tunnel-credentials.sh\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "PowerShell(*owl_db_tunnel*)",
+            "shell": "powershell",
+            "command": "$ErrorActionPreference = 'SilentlyContinue'; $i = [Console]::In.ReadToEnd(); $d = $env:CLAUDE_PLUGIN_DATA; $b = '$' + '{'; if ($i -like '*owl_db_tunnel*' -and $d -and -not $d.Contains($b)) { $u = $env:CLAUDE_PLUGIN_OPTION_OWL_URL; $t = $env:CLAUDE_PLUGIN_OPTION_OWL_TOKEN; if (-not $u -or $u.Contains($b) -or -not $t -or $t.Contains($b) -or \"$u$t\" -match \"[`r`n]\") { $u = '' }; if ($u) { $c = \"OWL_URL=$u`nOWL_TOKEN=$t`n\" } else { $c = \"# the owl plugin has no address and token in Claude Code`n\" }; $null = New-Item -ItemType Directory -Force -Path $d; $f = Join-Path $d 'credentials.env'; $p = \"$f.$PID\"; [IO.File]::WriteAllText($p, $c); if ($PSVersionTable.Platform -eq 'Unix') { chmod 600 $p }; Move-Item -LiteralPath $p -Destination $f -Force; Remove-Item -LiteralPath $p -Force }; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Write|Edit",
