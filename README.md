@@ -22,7 +22,8 @@ runs the plugin's MCP server — and adds five skills and a check:
 - **Database tunnel.** Open a time-limited tunnel from this computer to a
   PostgreSQL, MySQL or MS SQL Server database owl knows, use it, and close it.
   The tunnel token and the temporary password stay on this computer. Needs
-  `websocat` 1.14 or newer on `PATH`.
+  Python 3.8 or newer here, and the address and the token in a file of yours
+  (see [The database tunnel](#the-database-tunnel)).
 - **A manifest check after every edit.** When a file named `.owl-manifest.yaml`
   is written or edited, the plugin asks owl to check it and reports any error
   at once.
@@ -31,15 +32,18 @@ See [Privacy](#privacy) for what the plugin sends and where.
 
 ## Requirements
 
-- Claude Code or Grok, with plugin support. Another harness works when it can
-  run this plugin's stdio MCP server and either substitutes
-  `${user_config.owl_url}` and `${user_config.owl_token}` into the server's
-  environment, or leaves `OWL_URL` and `OWL_TOKEN` for the process to read.
-- `python3` on `PATH`. The MCP connection is a local bridge
-  (`scripts/owl_mcp.py`, standard library only).
-- `websocat` 1.14 or newer on `PATH` to open a database tunnel. Without it the
-  tunnel skill prints one pinned install command and its checksum. The MCP
-  connection does not need it.
+- Claude Code or Grok, with plugin support, on Linux, macOS, Windows or WSL.
+  Both talk to owl's MCP endpoint over HTTPS directly: **nothing else is
+  installed** for preparing, deploying, configuring and status. Another harness
+  works when it can reach an HTTP MCP server with a header, or start
+  `scripts/owl_mcp.py` (a stdio bridge, needs Python).
+- Only for the **database tunnel**: Python 3.8 or newer (standard library
+  only; on Windows `py -3` or `python`), and a client for the database if the
+  assistant is to run queries (`psql`, `mysql` or `sqlcmd`; any GUI client works
+  too). The tunnel skill checks this first and asks before it installs
+  anything.
+- Only for the **manifest check**, optional: `sh` and `curl` (Git Bash on
+  Windows), and `jq` or `python3`. Without them the check is skipped.
 - An owl installation, usually run by your platform team, that offers the
   manifest MCP tools (`get_manifest_schema`, `validate_manifest`,
   `import_manifest`, owl 1.0.47 or later); an older owl lacks them, and the deploy and status tools
@@ -193,11 +197,9 @@ address and the token come from, and in the name it shows for a tool.
    `mcp__plugin_owl_owl__list_applications`. The skill text uses the short
    name `list_applications`.
 
-A database tunnel uses the same settings. `websocat` 1.14 or newer must be on
-`PATH`. Ask "open a read-only tunnel to the database of `shop` for one hour".
-Claude Code shows the database, the level and the duration and waits for a
-yes, then runs `scripts/owl_db_tunnel.py`. The password stays in a file on
-this computer. Say when you are finished and it closes the access.
+A database tunnel does **not** get these settings: Claude Code passes them to
+its MCP server and hooks, never to a command Claude runs. See
+[The database tunnel](#the-database-tunnel).
 
 ### Grok
 
@@ -218,40 +220,88 @@ Grok has no plugin settings screen and does not read Claude Code's settings.
 4. `grok mcp doctor owl` should report a healthy handshake. In the session the
    tools are named `owl__list_applications`.
 
-The database tunnel is the same script and the same `websocat` requirement.
-Grok runs it on this computer. The sealed password is not part of the tool
-answer. Close the access when the work is done.
+The database tunnel reads `OWL_URL` and `OWL_TOKEN` from that environment, or
+from the settings file in [The database tunnel](#the-database-tunnel).
 
 ### Another harness
 
-Any harness that can start a stdio MCP server can use the plugin.
-
-1. Point it at `.mcp.json` (`python3 -I` and `scripts/owl_mcp.py`).
-2. Export `OWL_URL` and `OWL_TOKEN` in that process. A harness that substitutes
-   `${user_config.owl_url}` and `${user_config.owl_token}` into the server
-   environment, the way Claude Code does, can use that instead.
-3. `python3` must be on `PATH`.
-4. For a database tunnel, run `scripts/owl_db_tunnel.py` the way the
-   `database-access` skill describes. The script reads the same address and
-   token. It needs `websocat` 1.14 or newer.
+1. If it speaks HTTP MCP: point it at `<owl>/api/mcp` with the header
+   `Authorization: Bearer <token>`, as `grok.mcp.json` does with `${OWL_URL}`
+   and `${OWL_TOKEN}`. owl's endpoint is stateless Streamable HTTP with no
+   OAuth.
+2. If it can only start a stdio server: run
+   `python3 -I scripts/owl_mcp.py` with `OWL_URL` and `OWL_TOKEN` in its
+   environment. It needs Python 3.
+3. For a database tunnel, run `scripts/owl_db_tunnel.py` the way the
+   `database-access` skill describes.
 
 ### How the settings reach owl
 
-`.mcp.json` starts `scripts/owl_mcp.py`, which speaks MCP on stdin and posts
-each message to `<address>/api/mcp`. The script takes the first complete pair:
+- **Claude Code** reads `.mcp.json`: an HTTP server at
+  `${user_config.owl_url}/api/mcp` with `Authorization: Bearer
+  ${user_config.owl_token}`, filled in from the plugin settings. No local
+  program runs.
+- **Grok** reads `.grok-plugin/plugin.json`, which names `grok.mcp.json`: the
+  same server with `${OWL_URL}` and `${OWL_TOKEN}` from Grok's environment.
+- **The manifest check** (a hook) gets the plugin settings from Claude Code as
+  `CLAUDE_PLUGIN_OPTION_OWL_URL` / `…_TOKEN`, and otherwise reads `OWL_URL`
+  and `OWL_TOKEN`. A plugin setting is never replaced by a leftover variable.
+- **The database tunnel** is a command the assistant runs, which gets neither
+  of the above in Claude Code. It reads `OWL_URL` and `OWL_TOKEN` from the
+  environment, and otherwise from its settings file.
 
-1. `OWL_CONFIG_URL` and `OWL_CONFIG_TOKEN`. Claude Code fills these from the
-   plugin settings (`${user_config.owl_url}` and `${user_config.owl_token}`).
-   A harness that substitutes `user_config` the same way lands here too.
-2. `CLAUDE_PLUGIN_OPTION_OWL_URL` and `CLAUDE_PLUGIN_OPTION_OWL_TOKEN`, the
-   names Claude Code exports to hook processes.
-3. `OWL_URL` and `OWL_TOKEN`. This is the pair every other harness can set.
-   It is used only when the pairs above are missing or still contain an
-   unsubstituted `${…}`, so a Claude Code setting is never replaced by a
-   leftover variable.
+The token is never placed on a command line.
 
-The manifest check reads the same sources in the same order. The token is
-never placed on a command line.
+## The database tunnel
+
+The tunnel runs on your computer: `scripts/owl_db_tunnel.py` asks owl for the
+access, opens owl's seal over the tunnel token and the temporary password with
+your personal token, and starts a small bridge of its own (a WebSocket client
+in Python's standard library) on `127.0.0.1`. The password goes into a file
+only you can read; the chat sees the port, the account and a connect command.
+Closing revokes the access and stops the bridge; the bridge also stops when
+the access expires.
+
+**What it needs, once:**
+
+1. Python 3.8 or newer. Windows: `winget install --id Python.Python.3.13 -e`,
+   then the command is `py -3`. macOS: `xcode-select --install` or
+   `brew install python`. Debian, Ubuntu, WSL: `sudo apt install python3`.
+2. The address and the token in a settings file only you can read, two lines:
+
+   ```text
+   OWL_URL=https://owl.example.com
+   OWL_TOKEN=owl_pat_…
+   ```
+
+   | System | File |
+   |---|---|
+   | Linux, macOS, WSL | `~/.config/owl/env` (or `$XDG_CONFIG_HOME/owl/env`), `chmod 600` — a file others can read is refused |
+   | Windows | `%APPDATA%\owl\env` (your profile is private to you) |
+   | anywhere | the path in `OWL_CONFIG_FILE` |
+
+   To write it without the token landing in your shell history, run this in
+   your own terminal (Linux, macOS, WSL):
+
+   ```bash
+   mkdir -p ~/.config/owl && umask 077 && read -rp 'OWL_URL: ' u && read -rsp 'OWL_TOKEN: ' t && printf 'OWL_URL=%s\nOWL_TOKEN=%s\n' "$u" "$t" > ~/.config/owl/env && echo
+   ```
+
+   `OWL_URL` and `OWL_TOKEN` exported in the environment win over the file.
+   That works too, but then every command of the session can read the token.
+3. A client, if the assistant is to run queries: `psql`, `mysql` or `sqlcmd`.
+   Any other program can connect to the printed local port instead.
+
+`python3 -I scripts/owl_db_tunnel.py check` (on Windows `py -3 -I …`) reports
+what is missing without showing the token; the skill runs it first. The
+tunnel's state lives in `$XDG_RUNTIME_DIR/owl-db-tunnels` when that directory
+exists, otherwise `~/.local/state/owl/db-tunnels`, and on Windows
+`%LOCALAPPDATA%\owl\db-tunnels`; `OWL_TUNNEL_STATE_DIR` overrides it. An
+`HTTPS_PROXY` is used for the tunnel too.
+
+Ask "open a read-only tunnel to the database of `shop` for one hour". The
+assistant shows the database, the level and the duration and waits for a yes.
+Say when you are finished and it closes the access.
 
 ## Updating
 
@@ -282,7 +332,8 @@ installed plugin at its version. See `CHANGELOG.md` for what changed.
 - "Roll out the `internal` environment of the `shop` project." (needs
   `deploy`)
 - "Open a read-only tunnel to the database of `shop` for one hour, then close
-  it." (needs `write` and Admin; `websocat` 1.14 or newer on `PATH`)
+  it." (needs `write` and Admin; Python and the settings file of
+  [The database tunnel](#the-database-tunnel))
 
 ## The skills
 
@@ -319,9 +370,11 @@ any file). It never prints the token and passes it to `curl` in a private
 temporary file, not on the command line. Without `jq` it uses
 `scripts/manifest_json.py` with `python3`. Tests: `sh tests/hook-test.sh` (a
 local stub of owl; needs `python3`, `curl` and `jq`) and
-`python3 tests/mcp-proxy-test.py` (the MCP bridge; needs `python3`, and uses
-`grok` when it is on `PATH`) and `python3 tests/db-tunnel-test.py` (the
-database tunnel).
+`python3 tests/mcp-proxy-test.py` (the HTTP configs of Claude Code and Grok,
+and the stdio bridge; uses `grok` when it is on `PATH`) and
+`python3 tests/db-tunnel-test.py` (the database tunnel, end to end against a
+local WebSocket stand-in of owl). CI (`.github/workflows/tests.yml`) runs them
+on Linux, and the tunnel and bridge tests on Windows too.
 
 ## Troubleshooting
 
@@ -337,7 +390,12 @@ database tunnel).
 | `import_manifest`: 404 | The repository has no `.owl-manifest.yaml` on its default branch (a file on another branch, or in an unmerged pull request, is not read). |
 | `import_manifest`: 422 | The manifest does not validate; run `validate_manifest` on it. |
 | `import_manifest`: 409 | owl cannot start an onboarding now (a `/setup` item is missing), owl could not read the repository, or an application name in the manifest is taken. |
-| `/mcp` shows `owl` failed to connect | In Claude Code, check `owl_url` (no trailing slash, no `/api/mcp` at the end). In Grok, check `OWL_URL` the same way, and that `OWL_TOKEN` is set in the environment Grok was started from. `python3` must be on `PATH`. |
+| `/mcp` shows `owl` failed to connect | In Claude Code, check `owl_url` (no trailing slash, no `/api/mcp` at the end). In Grok, check `OWL_URL` the same way, and that `OWL_TOKEN` is set in the environment Grok was started from. |
+| Tunnel: "no address and token for the tunnel" | Claude Code's plugin settings do not reach the tunnel. Write the settings file of [The database tunnel](#the-database-tunnel). |
+| Tunnel: "… can be read by other users" | `chmod 600` the settings file. |
+| Tunnel: `CERTIFICATE_VERIFY_FAILED` on macOS | Python from python.org: run "Install Certificates.command" in its folder under Applications. |
+| Tunnel: "owl refused the tunnel (HTTP 401)" | The access ended, was revoked, or the feature was switched off meanwhile. Open a new one. |
+| `/mcp`: "Server rejected the configured Authorization header (HTTP 401)" | The token is wrong, expired or revoked. Set a new one with `/plugin configure owl@owl-plugins` and restart. Claude Code does not fall back to OAuth, and owl has none. |
 | `MCP server 'owl' does not support OAuth` | Grok was asked to sign in with OAuth (`grok mcp login owl`, or `i` in `/mcps`). owl has no OAuth. Set `OWL_URL` and `OWL_TOKEN` and do not run `grok mcp login`. |
 | No owl tools at all | The plugin is not enabled, or the harness was not restarted after install or configure. |
 
@@ -369,10 +427,12 @@ refused (403), an anonymous call too (401). owl offers no OAuth login.
 
 The plugin sends data only to the owl address you configure: the MCP tool
 calls the harness makes, and the text of `.owl-manifest.yaml` after each edit
-(the manifest check). It sends nothing to the plugin's authors or to anyone
+(the manifest check), and the database-access calls and tunnel traffic of
+the tunnel skill. It sends nothing to the plugin's authors or to anyone
 else. Claude Code stores the two plugin settings (`owl_url` and `owl_token`)
 in its own secure storage. Grok stores nothing: it reads `OWL_URL` and
-`OWL_TOKEN` from the environment you exported. What owl does with the calls is
+`OWL_TOKEN` from the environment you exported. The database tunnel reads them
+from the environment or from the settings file you wrote. What owl does with the calls is
 up to the owl installation you use; owl audits every tool call made with your
 token.
 

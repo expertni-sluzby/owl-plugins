@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """stdio MCP bridge to owl's stateless POST /api/mcp.
 
-One process serves every harness. The address and the token come from the first
-complete pair below. A value that still contains an unsubstituted ${…} is
+Claude Code and Grok do not use it: they reach owl over HTTP (.mcp.json and
+.grok-plugin/plugin.json). It is for a harness that can only start a stdio
+server. The address and the token come from the first complete pair below. A value that still contains an unsubstituted ${…} is
 skipped, so a harness that does not understand that form falls through.
 
   1. OWL_CONFIG_URL / OWL_CONFIG_TOKEN

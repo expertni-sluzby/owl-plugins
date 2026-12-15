@@ -2,18 +2,34 @@
 """Open, use and close a temporary database tunnel on this computer.
 
 owl returns the tunnel token and the temporary password sealed to the personal
-API token. This script opens the seal here, starts websocat, and prints only
-the local port, the account and a connect command. The password stays in a
-file of mode 0600. Nothing secret is written to stdout or stderr.
+API token. This script opens the seal here and starts a small bridge of its
+own (a WebSocket client, standard library only) that listens on 127.0.0.1.
+It prints only the local port, the account and a connect command. The
+password stays in a file of this user. Nothing secret is written to stdout or
+stderr. Python 3.8 or newer, standard library only; run with -I.
 
-The address and the token are the same three pairs scripts/owl_mcp.py uses.
-Run with python3 -I. Standard library only.
+  python3 -I owl_db_tunnel.py check
+  python3 -I owl_db_tunnel.py targets --application-id <uuid>
+  python3 -I owl_db_tunnel.py targets --service-id <uuid>
+  python3 -I owl_db_tunnel.py open < request.json
+  python3 -I owl_db_tunnel.py status
+  python3 -I owl_db_tunnel.py close <grant-id>
 
-  python3 -I scripts/owl_db_tunnel.py targets --application-id <uuid>
-  python3 -I scripts/owl_db_tunnel.py targets --service-id <uuid>
-  python3 -I scripts/owl_db_tunnel.py open < request.json
-  python3 -I scripts/owl_db_tunnel.py status
-  python3 -I scripts/owl_db_tunnel.py close <grant-id>
+On Windows use the Python that `check` accepts, for example `py -3` or
+`python`, in place of python3.
+
+The address and the token, in this order:
+
+  1. OWL_CONFIG_URL / OWL_CONFIG_TOKEN, CLAUDE_PLUGIN_OPTION_OWL_URL /
+     CLAUDE_PLUGIN_OPTION_OWL_TOKEN, OWL_URL / OWL_TOKEN in the environment
+     (the pairs scripts/owl_mcp.py reads).
+  2. A file of this user with the lines OWL_URL=... and OWL_TOKEN=...:
+     OWL_CONFIG_FILE, or else ~/.config/owl/env ($XDG_CONFIG_HOME/owl/env) and
+     %APPDATA%\\owl\\env on Windows. On Linux and macOS it is refused when
+     another user could read it.
+
+Claude Code keeps the plugin's settings for its MCP server and hooks. A command
+the assistant runs does not get them, so the tunnel needs one of the two above.
 
 request.json is either an application or service target:
 
@@ -23,21 +39,27 @@ or a component of the project's own chart (tunnel only, no level):
 
   {"appInstanceId":"<uuid>","chartComponentId":"<uuid>","ttlMinutes":60,"reason":"..."}
 
-websocat 1.14 or newer must already be on PATH. This script does not download
-it. A token limited to selected applications cannot call these paths: owl's
+A token limited to selected applications cannot call these paths: owl's
 address does not name the application.
 """
 
+import base64
+import hashlib
 import json
 import os
+import select
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 # python3 -I does not put the script's directory on sys.path.
@@ -45,34 +67,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import owl_mcp  # noqa: E402
 import owl_seal  # noqa: E402
 
-WEBSOCAT_VERSION = (1, 14, 0)
-WEBSOCAT_TAG = "v1.14.0"
-WEBSOCAT_BASE = "https://github.com/vi/websocat/releases/download/" + WEBSOCAT_TAG + "/"
-# SHA-256 of the file at that tag. linux-arm64 is the websocat_max build: the
-# plain aarch64 linux file is not in the 1.14.0 release.
-WEBSOCAT_FILES = {
-    "linux-x64": (
-        "websocat.x86_64-unknown-linux-musl",
-        "33a80fcbf2313e3c6e816ddafec333c1a04cc34464d4ba4970d938275775a12f",
-    ),
-    "linux-arm64": (
-        "websocat_max.aarch64-unknown-linux-musl",
-        "7b554537b7b046caf598a0db4ee95016e4d2899595c71a403d73ff5ad9f0cbed",
-    ),
-    "windows": (
-        "websocat.x86_64-pc-windows-gnu.exe",
-        "9cc7c12b0457b209a8c5c511fc9ca092b88fd806dc3e914259385f6643279311",
-    ),
-    "macos-arm64": (
-        "websocat.aarch64-apple-darwin",
-        "2c84822203a57dfbf13c39dd8f3d792c5e693fa69c7b7adfa739fda4fc41207b",
-    ),
-    "macos-x64": (
-        "websocat.x86_64-apple-darwin",
-        "ef7d6e913dd38e2ae100cd12de6e0d93a7ed4e3155f839ae7be2d6bce774bc1d",
-    ),
-}
+MIN_PYTHON = (3, 8)
+WINDOWS = sys.platform.startswith("win")
 DEFAULT_PORTS = {"POSTGRES": 15432, "MYSQL": 13306, "MSSQL": 11433}
+CLIENTS = {"POSTGRES": "psql", "MYSQL": "mysql", "MSSQL": "sqlcmd"}
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+# owl's container buffers 64 KiB of a binary frame; a smaller frame stays whole.
+FRAME_BYTES = 32 * 1024
+MAX_FRAME_BYTES = 16 * 1024 * 1024
+HEARTBEAT_SECONDS = 2
+IDLE_PING_SECONDS = 25
+READY_WAIT_SECONDS = 20
 
 
 def fail(message, code=1):
@@ -85,71 +90,134 @@ def emit(payload):
     sys.stdout.flush()
 
 
-def state_dir():
+# --- where things live -------------------------------------------------------
+
+
+def config_file():
+    override = os.environ.get("OWL_CONFIG_FILE")
+    if override:
+        return Path(override).expanduser()
+    if WINDOWS:
+        base = os.environ.get("APPDATA")
+        root = Path(base) if base else Path.home() / "AppData" / "Roaming"
+        return root / "owl" / "env"
+    base = os.environ.get("XDG_CONFIG_HOME")
+    return (Path(base) if base else Path.home() / ".config") / "owl" / "env"
+
+
+def _usable_dir(path):
+    try:
+        return path.is_dir() and os.access(str(path), os.W_OK | os.X_OK)
+    except OSError:
+        return False
+
+
+def state_root():
     override = os.environ.get("OWL_TUNNEL_STATE_DIR")
     if override:
-        path = Path(override)
-    else:
-        runtime = os.environ.get("XDG_RUNTIME_DIR")
-        path = Path(runtime) / "owl-db-tunnels" if runtime else Path.home() / ".local" / "state" / "owl" / "db-tunnels"
-    path.mkdir(parents=True, mode=0o700, exist_ok=True)
-    os.chmod(path, 0o700)
+        return Path(override).expanduser()
+    if WINDOWS:
+        base = os.environ.get("LOCALAPPDATA")
+        root = Path(base) if base else Path.home() / "AppData" / "Local"
+        return root / "owl" / "db-tunnels"
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    # WSL and some containers name a runtime directory that does not exist.
+    if runtime and _usable_dir(Path(runtime)):
+        return Path(runtime) / "owl-db-tunnels"
+    base = os.environ.get("XDG_STATE_HOME")
+    return (Path(base) if base else Path.home() / ".local" / "state") / "owl" / "db-tunnels"
+
+
+def state_dir():
+    path = state_root()
+    try:
+        path.mkdir(parents=True, mode=0o700, exist_ok=True)
+        if not WINDOWS:
+            os.chmod(str(path), 0o700)
+    except OSError as error:
+        fail(
+            "%s cannot hold the tunnel's state (%s). Set OWL_TUNNEL_STATE_DIR to a "
+            "directory of yours." % (path, error.strerror or error.__class__.__name__)
+        )
     return path
 
 
-def platform_key():
-    system = sys.platform
-    machine = os.uname().machine.lower() if hasattr(os, "uname") else ""
-    if system.startswith("win"):
+def platform_name():
+    if WINDOWS:
         return "windows"
-    if system == "darwin":
-        return "macos-arm64" if machine in ("arm64", "aarch64") else "macos-x64"
-    if machine in ("aarch64", "arm64"):
-        return "linux-arm64"
-    return "linux-x64"
-
-
-def install_message():
-    name, digest = WEBSOCAT_FILES[platform_key()]
-    url = WEBSOCAT_BASE + name
-    if platform_key() == "windows":
-        command = "Invoke-WebRequest -Uri %s -OutFile websocat.exe" % url
-    else:
-        command = "curl -fsSL -o websocat %s\necho '%s  websocat' | sha256sum -c\nchmod +x websocat\nmkdir -p ~/.local/bin && mv websocat ~/.local/bin/" % (
-            url, digest)
-    return (
-        "websocat %d.%d or newer is not on PATH. It is not downloaded from here. "
-        "After you agree, install this pinned build and check the sum:\n%s"
-        % (WEBSOCAT_VERSION[0], WEBSOCAT_VERSION[1], command)
-    )
-
-
-def websocat_program():
-    found = shutil.which("websocat")
-    if not found:
-        fail(install_message(), 2)
+    if sys.platform == "darwin":
+        return "macos"
     try:
-        done = subprocess.run([found, "--version"], capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        fail(install_message(), 2)
-    text = (done.stdout or "") + (done.stderr or "")
-    numbers = []
-    for part in text.replace(",", " ").split():
-        piece = part.split("-", 1)[0]
-        if piece and piece[0].isdigit():
-            numbers = [int(item) for item in piece.split(".") if item.isdigit()]
-            break
-    if tuple(numbers + [0, 0, 0])[:3] < WEBSOCAT_VERSION:
-        fail(install_message(), 2)
-    return found
+        with open("/proc/version", encoding="utf-8", errors="replace") as handle:
+            if "microsoft" in handle.read().lower():
+                return "wsl"
+    except OSError:
+        pass
+    return "linux"
+
+
+# --- the address and the token -----------------------------------------------
+
+
+def read_config_file(path):
+    """(url, token, problem). Values are never returned in a message."""
+    try:
+        if not path.is_file():
+            return "", "", None
+        info = path.stat()
+    except OSError:
+        return "", "", None
+    if not WINDOWS:
+        if info.st_mode & 0o077:
+            return "", "", "%s can be read by other users. Run: chmod 600 %s" % (path, path)
+        if hasattr(os, "getuid") and info.st_uid != os.getuid():
+            return "", "", "%s belongs to another user" % path
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return "", "", "%s cannot be read as UTF-8 text" % path
+    values = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[key.strip()] = value
+    url = owl_mcp._real(values.get("OWL_URL"))
+    token = owl_mcp._real(values.get("OWL_TOKEN"))
+    if (url or token) and not (url and token):
+        return "", "", "%s needs both OWL_URL=... and OWL_TOKEN=..." % path
+    return url, token, None
+
+
+def find_credentials():
+    """(url, token, source, problem); source is 'environment', 'file' or None."""
+    url, token = owl_mcp.credentials()
+    if url and token:
+        return url, token, "environment", None
+    url, token, problem = read_config_file(config_file())
+    if url and token:
+        return url, token, "file", None
+    return "", "", None, problem
 
 
 def session():
-    url, token = owl_mcp.credentials()
+    url, token, _, problem = find_credentials()
+    if problem:
+        fail(problem + ". Nothing was sent.")
     if not url or not token:
         fail(
-            "no address and token. In Claude Code set them with /plugin configure "
-            "owl@owl-plugins. Otherwise export OWL_URL and OWL_TOKEN."
+            "no address and token for the tunnel. The plugin settings of Claude Code "
+            "reach its MCP server, not this script. Write OWL_URL=https://... and "
+            "OWL_TOKEN=owl_pat_... on two lines into %s (only you may read it: "
+            "chmod 600 on Linux and macOS), or export OWL_URL and OWL_TOKEN." % config_file()
         )
     if not owl_mcp._token_ok(token):
         fail("the token cannot be sent as an HTTP header.")
@@ -161,6 +229,16 @@ def session():
     if loopback:
         handlers.append(urllib.request.ProxyHandler({}))
     return url, token, urllib.request.build_opener(*handlers)
+
+
+def tls_hint(error):
+    text = str(error)
+    if "CERTIFICATE_VERIFY_FAILED" in text and sys.platform == "darwin":
+        return (" Python from python.org on macOS needs its certificates installed once: "
+                "open /Applications/Python 3.x and run 'Install Certificates.command'.")
+    if "CERTIFICATE_VERIFY_FAILED" in text:
+        return " This Python does not trust owl's certificate (a proxy that inspects TLS?)."
+    return ""
 
 
 def request_owl(opener, method, url, token, body):
@@ -177,6 +255,9 @@ def request_owl(opener, method, url, token, body):
     except urllib.error.HTTPError as error:
         raw = error.read()
         status = error.code
+    except (urllib.error.URLError, OSError) as error:
+        reason = getattr(error, "reason", error)
+        fail("owl could not be reached (%s).%s" % (reason.__class__.__name__, tls_hint(reason)))
     text = raw.decode("utf-8", "replace")
     try:
         parsed = json.loads(text) if text else None
@@ -191,7 +272,70 @@ def owl_message(status, parsed):
             value = parsed.get(key)
             if isinstance(value, str) and value and "owl_pat_" not in value:
                 return value
+    if status in (401, 403):
+        return ("owl refused the call (%d): the token is wrong, expired or revoked, lacks "
+                "the scope, or the account may not open this database" % status)
     return "owl answered HTTP %d" % status
+
+
+# --- check -------------------------------------------------------------------
+
+
+def check_tls(url):
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https":
+        return "skipped (loopback)"
+    proxy = proxy_for(parts.hostname)
+    if proxy:
+        return "skipped (proxy %s:%d)" % (proxy[0], proxy[1])
+    try:
+        raw = socket.create_connection((parts.hostname, parts.port or 443), timeout=10)
+    except OSError as error:
+        return "cannot reach %s (%s)" % (parts.hostname, error.__class__.__name__)
+    try:
+        with ssl.create_default_context().wrap_socket(raw, server_hostname=parts.hostname):
+            return "ok"
+    except (ssl.SSLError, OSError) as error:
+        return "TLS failed (%s).%s" % (error.__class__.__name__, tls_hint(error))
+    finally:
+        raw.close()
+
+
+def run_check():
+    url, token, source, problem = find_credentials()
+    clients = {name: bool(shutil.which(name)) for name in sorted(set(CLIENTS.values()))}
+    try:
+        state = str(state_dir())
+        state_ok = True
+    except SystemExit:
+        state = str(state_root())
+        state_ok = False
+    report = {
+        "python": "%d.%d.%d" % sys.version_info[:3],
+        "pythonOk": sys.version_info[:2] >= MIN_PYTHON,
+        "platform": platform_name(),
+        "credentials": source or "missing",
+        "configFile": str(config_file()),
+        "configProblem": problem,
+        "stateDir": state,
+        "stateDirOk": state_ok,
+        "clients": clients,
+    }
+    if url and token:
+        try:
+            checked, _ = owl_mcp.endpoint(url)
+            report["owl"] = urllib.parse.urlsplit(checked).netloc
+            report["tls"] = check_tls(checked)
+        except ValueError as error:
+            report["owl"] = None
+            report["tls"] = str(error)
+    tls = str(report.get("tls", ""))
+    report["ready"] = bool(report["pythonOk"] and source and state_ok
+                           and (tls == "ok" or tls.startswith("skipped")))
+    emit(report)
+
+
+# --- targets -----------------------------------------------------------------
 
 
 def targets(args):
@@ -210,11 +354,422 @@ def targets(args):
     if (application is None) == (service is None):
         fail("targets needs exactly one of --application-id and --service-id")
     url, token, opener = session()
-    query = "applicationId=" + application if application else "infraServiceId=" + service
+    query = urllib.parse.urlencode(
+        {"applicationId": application} if application else {"infraServiceId": service})
     status, parsed = request_owl(opener, "GET", url + "/api/database-access/targets?" + query, token, None)
     if status != 200 or not isinstance(parsed, list):
         fail(owl_message(status, parsed))
     emit(parsed)
+
+
+# --- the WebSocket bridge ----------------------------------------------------
+
+
+class TunnelRefused(Exception):
+    def __init__(self, status):
+        super().__init__("owl answered HTTP %s to the tunnel" % status)
+        self.status = status
+
+
+def proxy_for(host):
+    """(host, port, authorization or None) of an http proxy for wss, or None."""
+    if not host or host in ("127.0.0.1", "localhost", "::1"):
+        return None
+    proxy = urllib.request.getproxies().get("https")
+    if not proxy:
+        return None
+    try:
+        if urllib.request.proxy_bypass(host):
+            return None
+    except OSError:
+        pass
+    parts = urllib.parse.urlsplit(proxy if "://" in proxy else "http://" + proxy)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    authorization = None
+    if parts.username:
+        pair = "%s:%s" % (urllib.parse.unquote(parts.username), urllib.parse.unquote(parts.password or ""))
+        authorization = "Basic " + base64.b64encode(pair.encode("utf-8")).decode("ascii")
+    return parts.hostname, parts.port or (443 if parts.scheme == "https" else 8080), authorization
+
+
+def _read_head(sock, limit=16384):
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise ConnectionError("the connection closed during the handshake")
+        data += chunk
+        if len(data) > limit:
+            raise ConnectionError("the handshake answer is too long")
+    head, rest = data.split(b"\r\n\r\n", 1)
+    lines = head.decode("iso-8859-1").split("\r\n")
+    parts = lines[0].split(" ", 2)
+    status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+    headers = {}
+    for line in lines[1:]:
+        if ":" in line:
+            name, value = line.split(":", 1)
+            headers[name.strip().lower()] = value.strip()
+    return status, headers, rest
+
+
+def ws_connect(endpoint, bearer, timeout=20):
+    """Open the WebSocket and return (socket, bytes already read past the handshake)."""
+    parts = urllib.parse.urlsplit(endpoint)
+    secure = parts.scheme == "wss"
+    host = parts.hostname
+    port = parts.port or (443 if secure else 80)
+    proxy = proxy_for(host) if secure else None
+    if proxy:
+        raw = socket.create_connection((proxy[0], proxy[1]), timeout=timeout)
+        target = "[%s]:%d" % (host, port) if ":" in host else "%s:%d" % (host, port)
+        lines = ["CONNECT %s HTTP/1.1" % target, "Host: %s" % target]
+        if proxy[2]:
+            lines.append("Proxy-Authorization: " + proxy[2])
+        raw.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("ascii"))
+        status, _, _ = _read_head(raw)
+        if status != 200:
+            raw.close()
+            raise ConnectionError("the proxy refused CONNECT (HTTP %d)" % status)
+    else:
+        raw = socket.create_connection((host, port), timeout=timeout)
+    sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host) if secure else raw
+    key = base64.b64encode(os.urandom(16)).decode("ascii")
+    path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+    netloc = parts.netloc.rsplit("@", 1)[-1]
+    request = (
+        "GET %s HTTP/1.1\r\n"
+        "Host: %s\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        "Sec-WebSocket-Key: %s\r\n"
+        "Sec-WebSocket-Version: 13\r\n"
+        "Authorization: Bearer %s\r\n"
+        "User-Agent: owl-db-tunnel\r\n"
+        "\r\n" % (path, netloc, key, bearer)
+    )
+    try:
+        sock.sendall(request.encode("utf-8"))
+        status, headers, rest = _read_head(sock)
+    except BaseException:
+        sock.close()
+        raise
+    # RFC 6455 fixes SHA-1 for Sec-WebSocket-Accept; it proves an upgrade, not a secret.
+    digest = hashlib.sha1((key + WS_GUID).encode("ascii")).digest()  # nosemgrep: RFC 6455 handshake, not a secret
+    expected = base64.b64encode(digest).decode("ascii")
+    if status != 101 or headers.get("sec-websocket-accept") != expected:
+        sock.close()
+        raise TunnelRefused(status)
+    sock.settimeout(None)
+    return sock, rest
+
+
+def _mask(payload, key):
+    if not payload:
+        return b""
+    length = len(payload)
+    stream = (key * (length // 4 + 1))[:length]
+    return (int.from_bytes(payload, "big") ^ int.from_bytes(stream, "big")).to_bytes(length, "big")
+
+
+def ws_frame(opcode, payload):
+    """One final client frame; a client masks every frame (RFC 6455, 5.3)."""
+    length = len(payload)
+    head = bytearray([0x80 | opcode])
+    if length < 126:
+        head.append(0x80 | length)
+    elif length < 65536:
+        head.append(0x80 | 126)
+        head += length.to_bytes(2, "big")
+    else:
+        head.append(0x80 | 127)
+        head += length.to_bytes(8, "big")
+    key = os.urandom(4)
+    return bytes(head) + key + _mask(payload, key)
+
+
+class FrameReader:
+    """Splits the bytes owl sends into (opcode, payload) frames."""
+
+    def __init__(self, data=b""):
+        self.buffer = bytearray(data)
+
+    def feed(self, data):
+        self.buffer += data
+        frames = []
+        while True:
+            if len(self.buffer) < 2:
+                return frames
+            opcode = self.buffer[0] & 0x0F
+            masked = self.buffer[1] & 0x80
+            length = self.buffer[1] & 0x7F
+            offset = 2
+            if length == 126:
+                if len(self.buffer) < 4:
+                    return frames
+                length = int.from_bytes(self.buffer[2:4], "big")
+                offset = 4
+            elif length == 127:
+                if len(self.buffer) < 10:
+                    return frames
+                length = int.from_bytes(self.buffer[2:10], "big")
+                offset = 10
+            if length > MAX_FRAME_BYTES:
+                raise ConnectionError("owl sent a frame larger than %d bytes" % MAX_FRAME_BYTES)
+            key = b""
+            if masked:
+                if len(self.buffer) < offset + 4:
+                    return frames
+                key = bytes(self.buffer[offset:offset + 4])
+                offset += 4
+            if len(self.buffer) < offset + length:
+                return frames
+            payload = bytes(self.buffer[offset:offset + length])
+            del self.buffer[:offset + length]
+            frames.append((opcode, _mask(payload, key) if masked else payload))
+
+
+def pump(local, remote, pending, log):
+    """Copy bytes both ways until either side ends. One thread per connection."""
+    reader = FrameReader()
+    queued = reader.feed(pending) if pending else []
+    last = time.monotonic()
+    try:
+        while True:
+            for opcode, payload in queued:
+                if opcode in (0x0, 0x2):
+                    local.sendall(payload)
+                elif opcode == 0x9:
+                    remote.sendall(ws_frame(0xA, payload))
+                elif opcode == 0x8:
+                    code = int.from_bytes(payload[:2], "big") if len(payload) >= 2 else 1005
+                    if code != 1000:
+                        # 1013: owl's limit of connections per access (8 by default) is reached.
+                        log("owl closed a connection (%d %s)" % (code, payload[2:].decode("utf-8", "replace")[:120]))
+                    try:
+                        remote.sendall(ws_frame(0x8, payload[:2]))
+                    except OSError:
+                        pass
+                    return
+                elif opcode == 0x1:
+                    log("owl sent a text frame; the tunnel carries binary frames only")
+                    return
+            queued = []
+            if isinstance(remote, ssl.SSLSocket) and remote.pending():
+                ready = [remote]
+            else:
+                ready, _, _ = select.select([local, remote], [], [], IDLE_PING_SECONDS)
+            if not ready:
+                if time.monotonic() - last >= IDLE_PING_SECONDS:
+                    remote.sendall(ws_frame(0x9, b"owl"))
+                    last = time.monotonic()
+                continue
+            last = time.monotonic()
+            if local in ready:
+                data = local.recv(FRAME_BYTES)
+                if not data:
+                    try:
+                        remote.sendall(ws_frame(0x8, (1000).to_bytes(2, "big")))
+                    except OSError:
+                        pass
+                    return
+                remote.sendall(ws_frame(0x2, data))
+            if remote in ready:
+                data = remote.recv(65536)
+                if not data:
+                    return
+                queued = reader.feed(data)
+    except (OSError, ConnectionError, ssl.SSLError) as error:
+        log("a connection ended: %s" % error.__class__.__name__)
+    finally:
+        for sock in (local, remote):
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
+def _parse_time(value):
+    if not isinstance(value, str) or not value:
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    if "." in text:
+        head, tail = text.split(".", 1)
+        digits = ""
+        while tail and tail[0].isdigit():
+            digits, tail = digits + tail[0], tail[1:]
+        # Python before 3.11 reads exactly 3 or 6 digits of a fraction.
+        text = head + "." + (digits[:6] or "0").ljust(6, "0") + tail
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.timestamp()
+
+
+def _write_atomic(path, text):
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text)
+    os.replace(str(temporary), str(path))
+
+
+def serve(args):
+    """The bridge itself, started detached by `open`. The secret arrives on stdin."""
+    if len(args) != 1:
+        fail("serve needs the access's state directory")
+    directory = Path(args[0])
+    try:
+        order = json.loads(sys.stdin.readline())
+    except (json.JSONDecodeError, ValueError):
+        fail("serve needs its order on stdin")
+    sys.stdin.close()
+    endpoint, bearer = order["endpoint"], order["tunnelToken"]
+    deadline = _parse_time(order.get("expiresAt"))
+    stop_file = directory / "stop"
+    alive_file = directory / "alive"
+    stopping = threading.Event()
+
+    def log(message):
+        sys.stdout.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), message))
+        sys.stdout.flush()
+
+    def finish(*_):
+        stopping.set()
+
+    for name in ("SIGTERM", "SIGINT", "SIGBREAK", "SIGHUP"):
+        if hasattr(signal, name):
+            try:
+                signal.signal(getattr(signal, name), finish)
+            except (OSError, ValueError):
+                pass
+
+    listener = None
+    start = int(order.get("port") or 15432)
+    for port in range(start, start + 50):
+        candidate = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if WINDOWS and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            candidate.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            candidate.bind(("127.0.0.1", port))
+            candidate.listen(16)
+            listener = candidate
+            break
+        except OSError:
+            candidate.close()
+    if listener is None:
+        _write_atomic(directory / "ready.json", json.dumps({"error": "no free local port from %d" % start}))
+        return 1
+
+    # One handshake before reporting ready: a refused token, TLS or a proxy
+    # shows here, at open, rather than at the first connect.
+    try:
+        probe, _ = ws_connect(endpoint, bearer)
+        try:
+            probe.sendall(ws_frame(0x8, (1000).to_bytes(2, "big")))
+        finally:
+            probe.close()
+    except TunnelRefused as error:
+        _write_atomic(directory / "ready.json", json.dumps({"error": "owl refused the tunnel (HTTP %s)" % error.status}))
+        return 1
+    except (OSError, ConnectionError, ssl.SSLError) as error:
+        _write_atomic(directory / "ready.json", json.dumps(
+            {"error": "the tunnel could not reach owl (%s).%s" % (error.__class__.__name__, tls_hint(error))}))
+        return 1
+
+    alive_file.touch()
+    _write_atomic(directory / "ready.json", json.dumps({"pid": os.getpid(), "localPort": listener.getsockname()[1]}))
+    log("listening on 127.0.0.1:%d" % listener.getsockname()[1])
+    listener.settimeout(1.0)
+    beat = time.monotonic()
+
+    def connection(local):
+        try:
+            remote, pending = ws_connect(endpoint, bearer)
+        except TunnelRefused as error:
+            log("owl refused the tunnel (HTTP %s); the access has ended or was revoked" % error.status)
+            local.close()
+            if error.status == 401:
+                stopping.set()
+            return
+        except (OSError, ConnectionError, ssl.SSLError) as error:
+            log("the tunnel could not reach owl (%s)" % error.__class__.__name__)
+            local.close()
+            return
+        log("a connection opened")
+        pump(local, remote, pending, log)
+        log("a connection closed")
+
+    try:
+        while not stopping.is_set():
+            if stop_file.exists():
+                log("closed on request")
+                break
+            if deadline is not None and time.time() > deadline + 5:
+                log("the access has expired")
+                break
+            if time.monotonic() - beat >= HEARTBEAT_SECONDS:
+                try:
+                    os.utime(str(alive_file), None)
+                except OSError:
+                    break
+                beat = time.monotonic()
+            try:
+                local, _ = listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                if stopping.is_set():
+                    break
+                continue
+            local.settimeout(None)
+            threading.Thread(target=connection, args=(local,), daemon=True).start()
+    finally:
+        listener.close()
+        try:
+            (directory / "exited").touch()
+        except OSError:
+            pass
+    return 0
+
+
+def spawn_bridge(directory):
+    command = [sys.executable, "-I", str(Path(__file__).resolve()), "serve", str(directory)]
+    log_file = open(str(directory / "bridge.log"), "ab")
+    options = {"stdin": subprocess.PIPE, "stdout": log_file, "stderr": subprocess.STDOUT, "close_fds": True}
+    try:
+        if WINDOWS:
+            detached = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            try:
+                # Out of the harness's job object, so the bridge outlives the command.
+                return subprocess.Popen(command, creationflags=detached | 0x01000000, **options)
+            except OSError:
+                return subprocess.Popen(command, creationflags=detached, **options)
+        return subprocess.Popen(command, start_new_session=True, **options)
+    finally:
+        log_file.close()
+
+
+def bridge_alive(directory):
+    alive = directory / "alive"
+    if (directory / "exited").exists() or not alive.exists():
+        return False
+    try:
+        return time.time() - alive.stat().st_mtime < HEARTBEAT_SECONDS * 4
+    except OSError:
+        return False
+
+
+# --- connect commands ----------------------------------------------------------
+
+
+def write_private(path, text, mode):
+    # Bytes, so Windows does not turn the .cmd file's \r\n into \r\r\n.
+    path.write_bytes(text.encode("utf-8"))
+    if not WINDOWS:
+        os.chmod(str(path), mode)
 
 
 def pgpass_field(value):
@@ -225,16 +780,65 @@ def shell_quote(value):
     return "'" + value.replace("'", "'\\''") + "'"
 
 
-def free_port(engine):
-    start = DEFAULT_PORTS.get(engine, 15432)
-    for port in range(start, start + 50):
-        with socket.socket() as probe:
-            try:
-                probe.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-            return port
-    fail("no free local port from %d" % start)
+def ps_quote(value):
+    return "'" + value.replace("'", "''") + "'"
+
+
+def connect_commands(directory, engine, port, database, user, password):
+    """({"connect": sh, "connectPowerShell": ps or absent}, secret file or None)."""
+    if password and (not user or "\n" in password or "\r" in password):
+        fail("owl's sealed password cannot be stored for the client")
+    if not password:
+        account = user or "<your-database-user>"
+        name = database or "<database>"
+        if engine == "MYSQL":
+            line = "mysql -h 127.0.0.1 -P %d -u %s -p %s" % (port, account, name)
+        elif engine == "MSSQL":
+            line = "sqlcmd -S tcp:127.0.0.1,%d -U %s -C -d %s" % (port, account, name)
+        else:
+            line = 'psql "host=127.0.0.1 port=%d dbname=%s user=%s sslmode=require"' % (port, name, account)
+        return {"connect": line, "connectPowerShell": line} if WINDOWS else {"connect": line}, None
+    if engine == "POSTGRES":
+        secret = directory / "pgpass"
+        entry = "%s:%d:%s:%s:%s\n" % (
+            "127.0.0.1", port, pgpass_field(database or "*"), pgpass_field(user), pgpass_field(password))
+        write_private(secret, entry, 0o600)
+        target = '"host=127.0.0.1 port=%d dbname=%s user=%s sslmode=require"' % (port, database or "<database>", user)
+        commands = {"connect": "PGPASSFILE=%s psql %s" % (shell_quote(str(secret)), target)}
+        if WINDOWS:
+            commands["connectPowerShell"] = "$env:PGPASSFILE=%s; psql %s" % (ps_quote(str(secret)), target)
+        return commands, secret
+    if engine == "MYSQL":
+        secret = directory / "my.cnf"
+        lines = ["[client]", "protocol=TCP", "host=127.0.0.1", "port=%d" % port, "user=%s" % user,
+                 "password=%s" % password]
+        if database:
+            lines.append("database=%s" % database)
+        write_private(secret, "\n".join(lines) + "\n", 0o600)
+        commands = {"connect": "mysql --defaults-extra-file=%s" % shell_quote(str(secret))}
+        if WINDOWS:
+            commands["connectPowerShell"] = "mysql --defaults-extra-file=%s" % ps_quote(str(secret))
+        return commands, secret
+    if WINDOWS:
+        secret = directory / "sqlcmd.cmd"
+        database_arg = (' -d "%s"' % database) if database else ""
+        script = '@echo off\r\nset "SQLCMDPASSWORD=%s"\r\nsqlcmd -S tcp:127.0.0.1,%d -U "%s" -C%s %%*\r\n' % (
+            password.replace("%", "%%"), port, user, database_arg)
+        write_private(secret, script, 0o700)
+        return {"connect": shell_quote(str(secret)), "connectPowerShell": "& " + ps_quote(str(secret))}, secret
+    secret = directory / "sqlcmd.sh"
+    database_arg = (" -d " + shell_quote(database)) if database else ""
+    script = "#!/bin/sh\nexport SQLCMDPASSWORD=%s\nexec sqlcmd -S tcp:127.0.0.1,%d -U %s -C%s \"$@\"\n" % (
+        shell_quote(password), port, shell_quote(user), database_arg)
+    write_private(secret, script, 0o700)
+    return {"connect": shell_quote(str(secret))}, secret
+
+
+# --- open, status, close -------------------------------------------------------
+
+
+def revoke(opener, url, token, grant_id):
+    return request_owl(opener, "POST", url + "/api/database-access/" + grant_id + "/revoke", token, {})
 
 
 def tunnel_url(base, path):
@@ -248,177 +852,7 @@ def tunnel_url(base, path):
     return scheme + (path if path.startswith("/") else "/" + path)
 
 
-def write_private(path, text, mode):
-    path.write_text(text)
-    os.chmod(path, mode)
-
-
-def connect_command(directory, engine, port, database, user, password):
-    if password and (not user or "\n" in password or "\r" in password):
-        fail("owl's sealed password cannot be stored for the client")
-    if not password:
-        account = user or "<your-database-user>"
-        database = database or "<database>"
-        if engine == "MYSQL":
-            return "mysql -h 127.0.0.1 -P %d -u %s -p %s" % (port, account, database), None
-        if engine == "MSSQL":
-            return "sqlcmd -S tcp:127.0.0.1,%d -U %s -C -d %s" % (port, account, database), None
-        return 'psql "host=127.0.0.1 port=%d dbname=%s user=%s sslmode=require"' % (
-            port, database, account), None
-    secret = directory / "password"
-    if engine == "POSTGRES":
-        pg_database = database or "*"
-        shown = database or "<database>"
-        line = "%s:%d:%s:%s:%s\n" % (
-            "127.0.0.1", port, pgpass_field(pg_database), pgpass_field(user), pgpass_field(password))
-        write_private(secret, line, 0o600)
-        command = "PGPASSFILE=%s psql \"host=127.0.0.1 port=%d dbname=%s user=%s sslmode=require\"" % (
-            shell_quote(str(secret)), port, shown, user)
-        return command, secret
-    if engine == "MYSQL":
-        lines = ["[client]", "protocol=TCP", "host=127.0.0.1", "port=%d" % port, "user=%s" % user,
-                 "password=%s" % password]
-        if database:
-            lines.append("database=%s" % database)
-        write_private(secret, "\n".join(lines) + "\n", 0o600)
-        command = "mysql --defaults-extra-file=%s" % shell_quote(str(secret))
-        return command, secret
-    database_arg = (" -d " + shell_quote(database)) if database else ""
-    script = "#!/bin/sh\nexport SQLCMDPASSWORD=%s\nexec sqlcmd -S tcp:127.0.0.1,%d -U %s -C%s \"$@\"\n" % (
-        shell_quote(password), port, shell_quote(user), database_arg)
-    write_private(secret, script, 0o700)
-    return str(secret), secret
-
-
-def revoke(opener, url, token, grant_id):
-    status, parsed = request_owl(
-        opener, "POST", url + "/api/database-access/" + grant_id + "/revoke", token, {})
-    return status, parsed
-
-
-def open_access():
-    try:
-        requested = json.load(sys.stdin)
-    except json.JSONDecodeError:
-        fail("the request on stdin is not JSON")
-    if not isinstance(requested, dict):
-        fail("the request on stdin must be an object")
-    program = websocat_program()
-    url, token, opener = session()
-    if requested.get("chartComponentId") and requested.get("appInstanceId"):
-        path = "/api/database-access/chart-components"
-        body = {
-            "appInstanceId": requested["appInstanceId"],
-            "chartComponentId": requested["chartComponentId"],
-            "reason": requested.get("reason"),
-        }
-        if requested.get("ttlMinutes") is not None:
-            body["ttlMinutes"] = requested["ttlMinutes"]
-    else:
-        path = "/api/database-access"
-        body = {
-            "targetType": requested.get("targetType"),
-            "targetId": requested.get("targetId"),
-            "reason": requested.get("reason"),
-        }
-        if requested.get("level"):
-            body["level"] = requested["level"]
-        if requested.get("ttlMinutes") is not None:
-            body["ttlMinutes"] = requested["ttlMinutes"]
-    status, parsed = request_owl(opener, "POST", url + path, token, body)
-    if status not in (200, 201) or not isinstance(parsed, dict):
-        fail(owl_message(status, parsed))
-    grant = parsed.get("grant") if isinstance(parsed.get("grant"), dict) else {}
-    grant_id = grant.get("id")
-    if not isinstance(grant_id, str):
-        fail("owl's answer had no access id")
-    credentials = parsed.get("credentials")
-    clear = parsed.get("tunnelToken")
-    if not isinstance(credentials, dict):
-        if isinstance(clear, str):
-            revoke(opener, url, token, grant_id)
-        fail("this owl did not seal the credentials. The access was closed. Open it in owl's web interface.")
-    try:
-        opened = owl_seal.open_credentials(token, grant_id, credentials)
-    except ValueError as error:
-        revoke(opener, url, token, grant_id)
-        fail("%s. The access was closed." % error)
-    engine = grant.get("engine") or "POSTGRES"
-    port = free_port(engine)
-    endpoint = tunnel_url(url, grant.get("tunnelPath") or ("/api/database-access/%s/tunnel" % grant_id))
-    directory = state_dir() / grant_id
-    directory.mkdir(mode=0o700)
-    os.chmod(directory, 0o700)
-    log_path = directory / "bridge.log"
-    log_file = open(log_path, "ab")
-    try:
-        process = subprocess.Popen(
-            [program, "--binary", "-E", "-H", "Authorization: Bearer " + opened["tunnelToken"],
-             "tcp-l:127.0.0.1:%d" % port, endpoint],
-            stdin=subprocess.DEVNULL,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-    except OSError as error:
-        log_file.close()
-        revoke(opener, url, token, grant_id)
-        fail("the bridge did not start (%s). The access was closed." % error.__class__.__name__)
-    time.sleep(0.3)
-    if process.poll() is not None:
-        log_file.close()
-        revoke(opener, url, token, grant_id)
-        fail("the bridge exited at once. The access was closed. See %s" % log_path)
-    log_file.close()
-    user = grant.get("roleName") if isinstance(grant.get("roleName"), str) else None
-    database = grant.get("targetDatabase") if isinstance(grant.get("targetDatabase"), str) else None
-    command, secret = connect_command(
-        directory, engine, port, database, user, opened["rolePassword"])
-    record = {
-        "grantId": grant_id,
-        "pid": process.pid,
-        "localPort": port,
-        "engine": engine,
-        "database": database,
-        "user": user,
-        "level": grant.get("level"),
-        "expiresAt": grant.get("expiresAt"),
-        "targetLabel": grant.get("targetLabel"),
-        "connect": command,
-        "passwordFile": str(secret) if secret else None,
-    }
-    write_private(directory / "state.json", json.dumps(record) + "\n", 0o600)
-    public = {key: record[key] for key in record if key != "passwordFile"}
-    public["note"] = (
-        "The password is not in this output. Run connect as printed. "
-        "When finished, close this access."
-    )
-    emit(public)
-
-
-def read_state(grant_id):
-    path = state_dir() / grant_id / "state.json"
-    if not path.is_file():
-        return None
-    try:
-        return json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return None
-
-
-def stop_bridge(record):
-    pid = record.get("pid") if isinstance(record, dict) else None
-    if not isinstance(pid, int):
-        return False
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except (OSError, ProcessLookupError):
-        return False
-    return True
-
-
-def remove_local(grant_id):
-    directory = state_dir() / grant_id
+def remove_local(directory):
     if not directory.is_dir():
         return
     for child in directory.iterdir():
@@ -432,45 +866,196 @@ def remove_local(grant_id):
         pass
 
 
+def open_access():
+    try:
+        requested = json.load(sys.stdin)
+    except json.JSONDecodeError:
+        fail("the request on stdin is not JSON")
+    if not isinstance(requested, dict):
+        fail("the request on stdin must be an object")
+    if sys.version_info[:2] < MIN_PYTHON:
+        fail("the tunnel needs Python %d.%d or newer" % MIN_PYTHON)
+    root = state_dir()
+    url, token, opener = session()
+    if requested.get("chartComponentId") and requested.get("appInstanceId"):
+        path = "/api/database-access/chart-components"
+        body = {
+            "appInstanceId": requested["appInstanceId"],
+            "chartComponentId": requested["chartComponentId"],
+            "reason": requested.get("reason"),
+        }
+    else:
+        path = "/api/database-access"
+        body = {
+            "targetType": requested.get("targetType"),
+            "targetId": requested.get("targetId"),
+            "reason": requested.get("reason"),
+        }
+        if requested.get("level"):
+            body["level"] = requested["level"]
+    if requested.get("ttlMinutes") is not None:
+        body["ttlMinutes"] = requested["ttlMinutes"]
+    status, parsed = request_owl(opener, "POST", url + path, token, body)
+    if status not in (200, 201) or not isinstance(parsed, dict):
+        fail(owl_message(status, parsed))
+    grant = parsed.get("grant") if isinstance(parsed.get("grant"), dict) else {}
+    grant_id = grant.get("id")
+    if not isinstance(grant_id, str) or not grant_id.replace("-", "").isalnum():
+        fail("owl's answer had no access id")
+
+    def abort(message):
+        revoke(opener, url, token, grant_id)
+        fail(message + " The access was closed.")
+
+    credentials = parsed.get("credentials")
+    if not isinstance(credentials, dict):
+        abort("this owl did not seal the credentials. Open the access in owl's web interface instead.")
+    try:
+        opened = owl_seal.open_credentials(token, grant_id, credentials)
+    except ValueError as error:
+        abort("%s." % error)
+    engine = grant.get("engine") or "POSTGRES"
+    directory = root / grant_id
+    try:
+        directory.mkdir(mode=0o700)
+    except OSError:
+        abort("%s already exists or cannot be made." % directory)
+    endpoint = tunnel_url(url, grant.get("tunnelPath") or ("/api/database-access/%s/tunnel" % grant_id))
+    try:
+        process = spawn_bridge(directory)
+        process.stdin.write((json.dumps({
+            "endpoint": endpoint,
+            "tunnelToken": opened["tunnelToken"],
+            "port": DEFAULT_PORTS.get(engine, 15432),
+            "expiresAt": grant.get("expiresAt"),
+        }) + "\n").encode("utf-8"))
+        process.stdin.close()
+    except OSError as error:
+        remove_local(directory)
+        abort("the bridge did not start (%s)." % error.__class__.__name__)
+    ready = None
+    waited = 0.0
+    while waited < READY_WAIT_SECONDS:
+        marker = directory / "ready.json"
+        if marker.exists():
+            try:
+                ready = json.loads(marker.read_text())
+                break
+            except (OSError, json.JSONDecodeError):
+                pass
+        if process.poll() is not None:
+            break
+        time.sleep(0.1)
+        waited += 0.1
+    if not isinstance(ready, dict) or not ready.get("localPort"):
+        reason = ready.get("error") if isinstance(ready, dict) else None
+        if process.poll() is None:
+            stop_process(process.pid)
+        log_path = directory / "bridge.log"
+        detail = reason or ("the bridge did not report ready; see %s" % log_path)
+        if reason:
+            remove_local(directory)
+        abort("%s." % detail.rstrip("."))
+    port = int(ready["localPort"])
+    user = grant.get("roleName") if isinstance(grant.get("roleName"), str) else None
+    database = grant.get("targetDatabase") if isinstance(grant.get("targetDatabase"), str) else None
+    commands, secret = connect_commands(directory, engine, port, database, user, opened["rolePassword"])
+    client = CLIENTS.get(engine, "psql")
+    record = {
+        "grantId": grant_id,
+        "pid": ready.get("pid"),
+        "localPort": port,
+        "engine": engine,
+        "database": database,
+        "user": user,
+        "level": grant.get("level"),
+        "expiresAt": grant.get("expiresAt"),
+        "targetLabel": grant.get("targetLabel"),
+        "client": client,
+        "clientFound": bool(shutil.which(client)),
+    }
+    record.update(commands)
+    write_private(directory / "state.json", json.dumps(record) + "\n", 0o600)
+    public = dict(record)
+    public["note"] = (
+        "The password is not in this output. Run connect as printed%s, or point any "
+        "client at 127.0.0.1:%d. When finished, close this access."
+        % (" (connectPowerShell in PowerShell)" if WINDOWS else "", port)
+    )
+    emit(public)
+
+
+def read_state(directory):
+    path = directory / "state.json"
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def stop_process(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        if WINDOWS:
+            os.kill(pid, signal.SIGTERM)  # TerminateProcess on Windows
+        else:
+            os.killpg(pid, signal.SIGTERM)
+        return True
+    except (OSError, AttributeError):
+        return False
+
+
+def stop_bridge(directory, record):
+    """Ask the bridge to stop through its directory; end the process if it does not."""
+    if not directory.is_dir():
+        return False
+    was_alive = bridge_alive(directory)
+    try:
+        (directory / "stop").touch()
+    except OSError:
+        pass
+    for _ in range(40):
+        if (directory / "exited").exists() or not was_alive:
+            return was_alive
+        time.sleep(0.1)
+    # Only a process that still beats is ours: a stale pid may name another one.
+    if bridge_alive(directory) and record:
+        return stop_process(record.get("pid"))
+    return was_alive
+
+
 def close_access(args):
-    if len(args) != 1:
+    if len(args) != 1 or not args[0].replace("-", "").isalnum():
         fail("close needs the access id")
     grant_id = args[0]
-    record = read_state(grant_id)
+    directory = state_dir() / grant_id
+    record = read_state(directory)
     url, token, opener = session()
     status, parsed = revoke(opener, url, token, grant_id)
-    stopped = stop_bridge(record) if record else False
-    remove_local(grant_id)
+    stopped = stop_bridge(directory, record)
+    remove_local(directory)
     if status not in (200, 204):
         fail(owl_message(status, parsed) + (". The local bridge was stopped." if stopped else "."))
     emit({"grantId": grant_id, "closed": True, "bridgeStopped": stopped})
 
 
 def show_status():
-    directory = state_dir()
+    root = state_dir()
     rows = []
-    for child in sorted(directory.iterdir()):
-        record = read_state(child.name)
+    for child in sorted(root.iterdir()):
+        if not child.is_dir():
+            continue
+        record = read_state(child)
         if not record:
             continue
-        pid = record.get("pid")
-        alive = False
-        if isinstance(pid, int):
-            try:
-                os.kill(pid, 0)
-                alive = True
-            except OSError:
-                alive = False
-        rows.append({
-            "grantId": record.get("grantId"),
-            "localPort": record.get("localPort"),
-            "engine": record.get("engine"),
-            "targetLabel": record.get("targetLabel"),
-            "expiresAt": record.get("expiresAt"),
-            "user": record.get("user"),
-            "bridgeRunning": alive,
-            "connect": record.get("connect"),
-        })
+        row = {key: record.get(key) for key in (
+            "grantId", "localPort", "engine", "targetLabel", "expiresAt", "user", "connect", "connectPowerShell")
+            if key in record}
+        row["bridgeRunning"] = bridge_alive(child)
+        rows.append(row)
     emit(rows)
 
 
@@ -479,7 +1064,9 @@ def main(argv):
         sys.stderr.write(__doc__)
         return 0 if len(argv) > 1 else 1
     command, args = argv[1], argv[2:]
-    if command == "targets":
+    if command == "check":
+        run_check()
+    elif command == "targets":
         targets(args)
     elif command == "open":
         open_access()
@@ -487,6 +1074,8 @@ def main(argv):
         close_access(args)
     elif command == "status":
         show_status()
+    elif command == "serve":
+        return serve(args)
     else:
         fail("unknown command %s" % command)
     return 0

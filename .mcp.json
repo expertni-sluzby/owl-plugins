@@ -1,11 +1,10 @@
 {
   "mcpServers": {
     "owl": {
-      "command": "python3",
-      "args": ["-I", "${CLAUDE_PLUGIN_ROOT}/scripts/owl_mcp.py"],
-      "env": {
-        "OWL_CONFIG_URL": "${user_config.owl_url}",
-        "OWL_CONFIG_TOKEN": "${user_config.owl_token}"
+      "type": "http",
+      "url": "${user_config.owl_url}/api/mcp",
+      "headers": {
+        "Authorization": "Bearer ${user_config.owl_token}"
       }
     }
   }

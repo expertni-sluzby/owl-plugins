@@ -1,18 +1,30 @@
 #!/usr/bin/env python3
-"""The database tunnel script: it opens owl's seal, and its own output has no secret."""
+"""The database tunnel script against a local stand-in of owl, WebSocket included.
 
+It opens owl's seal, starts its own bridge, carries bytes both ways, and its
+output holds no secret. Nothing leaves 127.0.0.1. Standard library only.
+"""
+
+import base64
+import hashlib
+import importlib
 import json
 import os
+import shutil
+import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import owl_seal  # noqa: E402
+import owl_db_tunnel  # noqa: E402
 
 SCRIPT = ROOT / "scripts" / "owl_db_tunnel.py"
 TOKEN = "owl_pat_test-vector"
@@ -27,6 +39,7 @@ SEALED = {
         "Nmyo91eqqmSvQQwCS8m86BY/iQlqx5BPqIGHyr2BR3jFBcva9NCvl6TO6yC9V0CYjbb6qHPY76xZmAojwRhIjyxjusFuuiFNBzm8AQBiBdsqPQKP0g=="
     ),
 }
+GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
 def check(name, ok, detail):
@@ -36,9 +49,69 @@ def check(name, ok, detail):
     return ok
 
 
+def server_frame(opcode, payload):
+    head = bytearray([0x80 | opcode])
+    if len(payload) < 126:
+        head.append(len(payload))
+    elif len(payload) < 65536:
+        head.append(126)
+        head += len(payload).to_bytes(2, "big")
+    else:
+        head.append(127)
+        head += len(payload).to_bytes(8, "big")
+    return bytes(head) + payload
+
+
 class Owl(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         return
+
+    def _json(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.server.paths.append(self.path)
+        if self.path.startswith("/api/database-access/targets"):
+            self.server.auth_ok.append(self.headers.get("Authorization") == "Bearer " + TOKEN)
+            self._json(200, [{"label": "app database", "engine": "POSTGRES"}])
+            return
+        if not self.path.endswith("/tunnel"):
+            self._json(404, {})
+            return
+        self.server.tunnel_auth.append(self.headers.get("Authorization", ""))
+        self.server.tunnel_origin.append(self.headers.get("Origin"))
+        if self.server.refuse_tunnel or self.headers.get("Authorization") != "Bearer " + TUNNEL:
+            self._json(401, {})
+            return
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        accept = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode()  # nosemgrep: RFC 6455 handshake
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept)
+        self.end_headers()
+        self.wfile.flush()
+        self.close_connection = True
+        reader = owl_db_tunnel.FrameReader()
+        sock = self.connection
+        while True:
+            data = sock.recv(65536)
+            if not data:
+                return
+            for opcode, payload in reader.feed(data):
+                if opcode in (0x0, 0x2):
+                    # The stand-in database echoes, in two frames to test reassembly.
+                    half = len(payload) // 2
+                    sock.sendall(server_frame(0x2, b"echo:" + payload[:half]))
+                    sock.sendall(server_frame(0x2, payload[half:]))
+                elif opcode == 0x8:
+                    sock.sendall(server_frame(0x8, payload[:2]))
+                    return
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
@@ -46,55 +119,45 @@ class Owl(BaseHTTPRequestHandler):
         self.server.paths.append(self.path)
         self.server.auth_ok.append(self.headers.get("Authorization") == "Bearer " + TOKEN)
         if self.path.endswith("/revoke"):
-            body = b'{"status":"ENDED"}'
-        else:
-            body = json.dumps(self.server.create_body).encode()
-        self.send_response(201 if self.path == "/api/database-access" else 200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+            self._json(200, {"status": "ENDED"})
+            return
+        self._json(201 if self.path == "/api/database-access" else 200, self.server.create_body)
 
 
 def serve(create_body):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Owl)
+    server.daemon_threads = True
     server.paths = []
     server.auth_ok = []
+    server.tunnel_auth = []
+    server.tunnel_origin = []
+    server.refuse_tunnel = False
     server.create_body = create_body
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
 
 def run(args, env, stdin=""):
     return subprocess.run(
         [sys.executable, "-I", str(SCRIPT), *args],
-        input=stdin.encode(),
-        capture_output=True,
-        env=env,
-        timeout=15,
+        input=stdin.encode(), capture_output=True, env=env, timeout=60,
     )
 
 
-def base_env(url, path, state, system_path=False):
+def clean_env(home):
     env = os.environ.copy()
     for name in (
-        "OWL_CONFIG_URL", "OWL_CONFIG_TOKEN",
-        "CLAUDE_PLUGIN_OPTION_OWL_URL", "CLAUDE_PLUGIN_OPTION_OWL_TOKEN",
+        "OWL_CONFIG_URL", "OWL_CONFIG_TOKEN", "CLAUDE_PLUGIN_OPTION_OWL_URL",
+        "CLAUDE_PLUGIN_OPTION_OWL_TOKEN", "OWL_URL", "OWL_TOKEN", "OWL_CONFIG_FILE",
+        "OWL_TUNNEL_STATE_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+        "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
     ):
         env.pop(name, None)
-    # The fake websocat is a Python program. Its shebang needs python3, which a
-    # PATH of only the fake directory does not have. The missing-websocat case
-    # keeps the empty directory so a real websocat elsewhere is not used.
-    env["PATH"] = path + (os.pathsep + "/usr/bin:/bin" if system_path else "")
-    env["OWL_URL"] = url
-    env["OWL_TOKEN"] = TOKEN
-    env["OWL_TUNNEL_STATE_DIR"] = state
-    env["PYTHONPATH"] = str(ROOT / "scripts")
+    env["HOME"] = str(home)
     return env
 
 
-def main():
+def unit_checks():
     failed = 0
     opened = owl_seal.open_credentials(TOKEN, GRANT, SEALED)
     failed += not check(
@@ -109,27 +172,69 @@ def main():
         wrong = True
     failed += not check("a different personal token does not open the seal", wrong, "it opened")
 
-    work = Path(os.environ.get("TMPDIR", "/tmp")) / "owl-db-tunnel-test"
-    if work.exists():
-        subprocess.run(["rm", "-rf", str(work)], check=True)
-    bindir = work / "bin"
-    state = work / "state"
-    bindir.mkdir(parents=True)
-    fake = bindir / "websocat"
-    argv_file = work / "argv"
-    fake.write_text(
-        "#!/usr/bin/env python3\n"
-        "import os, sys, time\n"
-        "if '--version' in sys.argv:\n"
-        "    print('websocat 1.14.0')\n"
-        "    raise SystemExit(0)\n"
-        "open(os.environ['OWL_TEST_ARGV'], 'w').write('\\n'.join(sys.argv))\n"
-        "time.sleep(30)\n"
+    sizes = [0, 1, 125, 126, 65535, 65536, 70000]
+    stream = b"".join(owl_db_tunnel.ws_frame(0x2, bytes([n % 251]) * n) for n in sizes)
+    reader = owl_db_tunnel.FrameReader()
+    frames = []
+    for offset in range(0, len(stream), 997):
+        frames += reader.feed(stream[offset:offset + 997])
+    failed += not check(
+        "masked frames of every length class read back whole, fed in pieces",
+        [len(payload) for _, payload in frames] == sizes
+        and all(payload == bytes([len(payload) % 251]) * len(payload) for _, payload in frames),
+        "lengths %s" % [len(payload) for _, payload in frames],
     )
-    fake.chmod(0o755)
-    empty = work / "empty"
-    empty.mkdir()
 
+    failed += not check(
+        "an owl time with nanoseconds is read",
+        owl_db_tunnel._parse_time("2026-12-14T18:00:00.123456789Z") == owl_db_tunnel._parse_time("2026-12-14T18:00:00.123456Z")
+        and owl_db_tunnel._parse_time("nonsense") is None,
+        "parse failed",
+    )
+
+    # Windows paths and commands, computed here with the module switched to Windows.
+    saved = dict(os.environ)
+    work = Path(tempfile.mkdtemp(prefix="owl-win-"))
+    try:
+        owl_db_tunnel.WINDOWS = True
+        os.environ["LOCALAPPDATA"] = str(work / "Local")
+        os.environ["APPDATA"] = str(work / "Roaming")
+        os.environ.pop("OWL_TUNNEL_STATE_DIR", None)
+        os.environ.pop("OWL_CONFIG_FILE", None)
+        failed += not check(
+            "on Windows state goes under %LOCALAPPDATA% and settings under %APPDATA%",
+            owl_db_tunnel.state_root() == work / "Local" / "owl" / "db-tunnels"
+            and owl_db_tunnel.config_file() == work / "Roaming" / "owl" / "env",
+            "%s %s" % (owl_db_tunnel.state_root(), owl_db_tunnel.config_file()),
+        )
+        pg, pg_secret = owl_db_tunnel.connect_commands(work, "POSTGRES", 15432, "app", "reader", "p'w")
+        my, _ = owl_db_tunnel.connect_commands(work, "MYSQL", 13306, "app", "reader", "pw")
+        ms, ms_secret = owl_db_tunnel.connect_commands(work, "MSSQL", 11433, "app", "reader", 'p%w"&x')
+        script = ms_secret.read_bytes().decode("utf-8")
+        failed += not check(
+            "on Windows each engine gets a Git Bash and a PowerShell command and no password in either",
+            pg["connectPowerShell"].startswith("$env:PGPASSFILE='") and "psql" in pg["connectPowerShell"]
+            and my["connectPowerShell"].startswith("mysql --defaults-extra-file='")
+            and ms["connectPowerShell"].startswith("& '") and ms_secret.name == "sqlcmd.cmd"
+            and 'set "SQLCMDPASSWORD=p%%w"&x"' in script and "\r\n" in script
+            and all("p'w" not in value and "p%w" not in value for value in list(pg.values()) + list(ms.values()))
+            and "p'w" in pg_secret.read_text(),
+            "%r %r %r %r" % (pg, my, ms, script),
+        )
+    finally:
+        owl_db_tunnel.WINDOWS = sys.platform.startswith("win")
+        os.environ.clear()
+        os.environ.update(saved)
+        shutil.rmtree(str(work), ignore_errors=True)
+    return failed
+
+
+def main():
+    failed = unit_checks()
+    windows = sys.platform.startswith("win")
+    work = Path(tempfile.mkdtemp(prefix="owl-db-tunnel-test-"))
+    home = work / "home"
+    home.mkdir()
     created = {
         "grant": {
             "id": GRANT,
@@ -137,7 +242,7 @@ def main():
             "roleName": "owl_reader",
             "targetDatabase": "app",
             "level": "READ",
-            "expiresAt": "2026-12-14T18:00:00Z",
+            "expiresAt": "2099-12-14T18:00:00Z",
             "targetLabel": "app database",
             "tunnelPath": "/api/database-access/%s/tunnel" % GRANT,
         },
@@ -145,57 +250,147 @@ def main():
     }
     owl = serve(created)
     url = "http://127.0.0.1:%d" % owl.server_address[1]
-    env = base_env(url, str(bindir), str(state), system_path=True)
-    env["OWL_TEST_ARGV"] = str(argv_file)
+    try:
+        env = clean_env(home)
+        if windows:
+            env["APPDATA"] = str(home / "Roaming")
+            env["LOCALAPPDATA"] = str(home / "Local")
+            settings = home / "Roaming" / "owl" / "env"
+            states = home / "Local" / "owl" / "db-tunnels"
+        else:
+            env["XDG_RUNTIME_DIR"] = str(work / "no-such-runtime-dir")
+            settings = home / ".config" / "owl" / "env"
+            states = home / ".local" / "state" / "owl" / "db-tunnels"
+        nothing = run(["status"], env)
+        failed += not check(
+            "the state directory is made where this system keeps it (WSL: a missing runtime dir falls back)",
+            nothing.returncode == 0 and nothing.stdout.strip() == b"[]" and states.is_dir(),
+            "code %s stderr %r" % (nothing.returncode, nothing.stderr),
+        )
 
-    missing = run(["open"], base_env(url, str(empty), str(state)), '{"targetType":"APP_INSTANCE","targetId":"%s","level":"READ","reason":"look"}' % GRANT)
-    failed += not check(
-        "a missing websocat is reported with the pinned build and owl is not called",
-        missing.returncode == 2 and b"33a80fcbf2313e3c6e816ddafec333c1a04cc34464d4ba4970d938275775a12f" in missing.stderr
-        and b"v1.14.0" in missing.stderr and owl.paths == [],
-        "code %s stderr %r paths %s" % (missing.returncode, missing.stderr, owl.paths),
-    )
+        missing = run(["targets", "--application-id", "a"], env)
+        failed += not check(
+            "with no address and token the message names the settings file, not /plugin configure",
+            missing.returncode == 1 and str(settings).encode() in missing.stderr
+            and b"/plugin configure" not in missing.stderr and owl.paths == [],
+            "code %s stderr %r" % (missing.returncode, missing.stderr),
+        )
 
-    opened_run = run(
-        ["open"], env,
-        '{"targetType":"APP_INSTANCE","targetId":"%s","level":"READ","ttlMinutes":60,"reason":"look"}' % GRANT,
-    )
-    stdout = opened_run.stdout.decode()
-    stderr = opened_run.stderr.decode()
-    answer = json.loads(stdout) if opened_run.returncode == 0 and stdout else {}
-    password_file = state / GRANT / "password"
-    argv = argv_file.read_text() if argv_file.exists() else ""
-    failed += not check(
-        "open starts the bridge and prints no tunnel token and no password",
-        opened_run.returncode == 0 and answer.get("grantId") == GRANT and answer.get("localPort")
-        and TUNNEL not in stdout and PASSWORD not in stdout and TUNNEL not in stderr and PASSWORD not in stderr
-        and TUNNEL in argv and password_file.is_file() and PASSWORD in password_file.read_text()
-        and stat.S_IMODE(password_file.stat().st_mode) == 0o600
-        and all(owl.auth_ok),
-        "code %s stdout %r stderr %r" % (opened_run.returncode, stdout, stderr),
-    )
+        settings.parent.mkdir(parents=True)
+        settings.write_text('export OWL_URL="%s"\nOWL_TOKEN=%s\n' % (url, TOKEN))
+        if not windows:
+            settings.chmod(0o644)
+            loose = run(["targets", "--application-id", "a"], env)
+            failed += not check(
+                "a settings file other users can read is refused and nothing is sent",
+                loose.returncode == 1 and b"chmod 600" in loose.stderr and owl.paths == [] and TOKEN.encode() not in loose.stderr,
+                "code %s stderr %r paths %s" % (loose.returncode, loose.stderr, owl.paths),
+            )
+            settings.chmod(0o600)
+        listed = run(["targets", "--application-id", "a"], env)
+        failed += not check(
+            "the address and the token come from the settings file when the environment has none",
+            listed.returncode == 0 and json.loads(listed.stdout)[0]["label"] == "app database" and all(owl.auth_ok),
+            "code %s stderr %r" % (listed.returncode, listed.stderr),
+        )
 
-    closed = run(["close", GRANT], env)
-    failed += not check(
-        "close revokes the access and does not print the secrets",
-        closed.returncode == 0 and any(path.endswith("/revoke") for path in owl.paths)
-        and TUNNEL not in closed.stdout.decode() and PASSWORD not in closed.stdout.decode()
-        and not password_file.exists(),
-        "code %s stdout %r paths %s" % (closed.returncode, closed.stdout, owl.paths),
-    )
+        checked = run(["check"], env)
+        report = json.loads(checked.stdout) if checked.returncode == 0 else {}
+        failed += not check(
+            "check reports Python, the settings source and the clients without the token",
+            report.get("pythonOk") is True and report.get("credentials") == "file" and report.get("ready") is True
+            and set(report.get("clients", {})) == {"psql", "mysql", "sqlcmd"} and TOKEN not in checked.stdout.decode(),
+            "code %s out %r err %r" % (checked.returncode, checked.stdout, checked.stderr),
+        )
 
-    owl.create_body = {"grant": created["grant"], "tunnelToken": "LEAKED-TOKEN", "rolePassword": PASSWORD}
-    owl.paths.clear()
-    leaked = run(["open"], env, '{"targetType":"APP_INSTANCE","targetId":"%s","reason":"look"}' % GRANT)
-    failed += not check(
-        "a cleartext answer is refused and the token is not repeated",
-        leaked.returncode == 1 and b"LEAKED-TOKEN" not in leaked.stdout and b"LEAKED-TOKEN" not in leaked.stderr
-        and any(path.endswith("/revoke") for path in owl.paths),
-        "code %s stdout %r stderr %r paths %s" % (leaked.returncode, leaked.stdout, leaked.stderr, owl.paths),
-    )
+        owl.paths.clear()
+        request = '{"targetType":"APP_INSTANCE","targetId":"%s","level":"READ","ttlMinutes":60,"reason":"look"}' % GRANT
+        opened_run = run(["open"], env, request)
+        stdout, stderr = opened_run.stdout.decode(), opened_run.stderr.decode()
+        answer = json.loads(stdout) if opened_run.returncode == 0 and stdout else {}
+        state = states / GRANT
+        secret = state / "pgpass"
+        failed += not check(
+            "open starts the bridge and prints no tunnel token and no password",
+            opened_run.returncode == 0 and answer.get("grantId") == GRANT and answer.get("localPort")
+            and TUNNEL not in stdout + stderr and PASSWORD not in stdout + stderr and TOKEN not in stdout + stderr
+            and secret.is_file() and PASSWORD in secret.read_text()
+            and (windows or stat.S_IMODE(secret.stat().st_mode) == 0o600) and "PGPASSFILE=" in answer.get("connect", "")
+            and (not windows or answer.get("connectPowerShell", "").startswith("$env:PGPASSFILE=")),
+            "code %s stdout %r stderr %r" % (opened_run.returncode, stdout, stderr),
+        )
 
-    owl.shutdown()
-    subprocess.run(["rm", "-rf", str(work)], check=False)
+        port = answer.get("localPort")
+        echoed = b""
+        if port:
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
+                message = b"x" * 100000
+                client.sendall(message)
+                expected = b"echo:" * ((len(message) + 32767) // 32768) + message
+                while len(echoed) < len(expected):
+                    chunk = client.recv(65536)
+                    if not chunk:
+                        break
+                    echoed += chunk
+        failed += not check(
+            "bytes cross the tunnel both ways, with the tunnel token and no Origin header",
+            echoed.replace(b"echo:", b"") == b"x" * 100000
+            and owl.tunnel_auth and all(item == "Bearer " + TUNNEL for item in owl.tunnel_auth)
+            and all(item is None for item in owl.tunnel_origin),
+            "echoed %d bytes, auth %s" % (len(echoed), owl.tunnel_auth[:2]),
+        )
+        log_text = (state / "bridge.log").read_text() if (state / "bridge.log").exists() else ""
+        failed += not check(
+            "the bridge's log holds no secret",
+            TUNNEL not in log_text and PASSWORD not in log_text and TOKEN not in log_text and "listening" in log_text,
+            log_text[:300],
+        )
+
+        status = run(["status"], env)
+        rows = json.loads(status.stdout) if status.returncode == 0 else []
+        failed += not check(
+            "status shows the running bridge and does not stop it",
+            len(rows) == 1 and rows[0].get("bridgeRunning") is True and PASSWORD not in status.stdout.decode(),
+            "code %s out %r" % (status.returncode, status.stdout),
+        )
+
+        closed = run(["close", GRANT], env)
+        time.sleep(0.5)
+        refused = False
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=2).close()
+        except OSError:
+            refused = True
+        failed += not check(
+            "close revokes the access, stops the bridge and removes the password",
+            closed.returncode == 0 and json.loads(closed.stdout).get("bridgeStopped") is True
+            and any(path.endswith("/revoke") for path in owl.paths) and refused and not state.exists(),
+            "code %s out %r err %r refused %s" % (closed.returncode, closed.stdout, closed.stderr, refused),
+        )
+
+        owl.paths.clear()
+        owl.refuse_tunnel = True
+        bad = run(["open"], env, request)
+        failed += not check(
+            "a tunnel owl refuses is reported at open, and the access is closed",
+            bad.returncode == 1 and b"refused the tunnel" in bad.stderr
+            and any(path.endswith("/revoke") for path in owl.paths) and not state.exists(),
+            "code %s err %r paths %s" % (bad.returncode, bad.stderr, owl.paths),
+        )
+        owl.refuse_tunnel = False
+
+        owl.create_body = {"grant": created["grant"], "tunnelToken": "LEAKED-TOKEN", "rolePassword": PASSWORD}
+        owl.paths.clear()
+        leaked = run(["open"], env, '{"targetType":"APP_INSTANCE","targetId":"%s","reason":"look"}' % GRANT)
+        failed += not check(
+            "a cleartext answer is refused and the token is not repeated",
+            leaked.returncode == 1 and b"LEAKED-TOKEN" not in leaked.stdout + leaked.stderr
+            and any(path.endswith("/revoke") for path in owl.paths),
+            "code %s stdout %r stderr %r paths %s" % (leaked.returncode, leaked.stdout, leaked.stderr, owl.paths),
+        )
+    finally:
+        owl.shutdown()
+        shutil.rmtree(str(work), ignore_errors=True)
     if failed:
         print("%d db tunnel test(s) failed" % failed)
         return 1
@@ -204,4 +399,5 @@ def main():
 
 
 if __name__ == "__main__":
+    importlib.invalidate_caches()
     raise SystemExit(main())
