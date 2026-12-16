@@ -1097,6 +1097,10 @@ def open_access():
     engine = grant.get("engine") or "POSTGRES"
     # an owl that knows no endpoint sends none: its access is the service's own port
     endpoint_kind = "MANAGEMENT" if grant.get("endpoint") == "MANAGEMENT" else "SERVICE"
+    if requested.get("endpoint") == "MANAGEMENT" and endpoint_kind != "MANAGEMENT":
+        # an owl without the choice ignores the field and opens the service's own port
+        abort("this owl opened the service's own port, not the web management (it is older, or the target "
+              "has no web management). Open without \"endpoint\" for the service's port.")
     directory = root / grant_id
     try:
         directory.mkdir(mode=0o700)

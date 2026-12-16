@@ -269,7 +269,9 @@ them, chosen at open:
 {"targetType":"INFRA_SERVICE","targetId":"<uuid>","level":"READ","endpoint":"MANAGEMENT","ttlMinutes":60,"reason":"<why>"}
 ```
 
-An older owl without this choice refuses the field; open without it (AMQP).
+If owl cannot open the web management (an older owl, or a target without
+one), the script closes the access again and says so; open without
+`endpoint` for the AMQP port.
 
 Levels, on every virtual host: `READ` sees queues, exchanges, bindings and
 message counts, but no message (in RabbitMQ, reading a message takes it off

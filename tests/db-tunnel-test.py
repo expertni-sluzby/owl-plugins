@@ -903,6 +903,18 @@ def main():
             closed_rabbit.returncode == 0 and not state.exists(),
             "code %s err %r" % (closed_rabbit.returncode, closed_rabbit.stderr),
         )
+
+        # an owl without the choice ignores "endpoint" and answers a grant to the service's own port
+        owl.create_body = {"grant": dict(rabbit_grant, endpoint=None), "credentials": SEALED}
+        owl.paths.clear()
+        ignored = run(["open"], env, '{"targetType":"INFRA_SERVICE","targetId":"%s","level":"READ",'
+                                     '"endpoint":"MANAGEMENT","reason":"look"}' % GRANT)
+        failed += not check(
+            "a management access an owl answered with the service's port is closed again, never used",
+            ignored.returncode != 0 and b"not the web management" in ignored.stderr
+            and any(path.endswith("/revoke") for path in owl.paths) and not state.exists(),
+            "code %s err %r paths %r" % (ignored.returncode, ignored.stderr, owl.paths),
+        )
     finally:
         owl.shutdown()
         shutil.rmtree(str(work), ignore_errors=True)
