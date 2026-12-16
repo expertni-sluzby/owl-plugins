@@ -130,9 +130,9 @@ class Connection:
         if kind == b"-":
             return RedisError(rest.decode("utf-8", "replace"))
         if kind == b":":
-            return int(rest)
+            return number(rest)
         if kind == b"$":
-            length = int(rest)
+            length = number(rest)
             if length < 0:
                 return None
             if length > MAX_BULK:
@@ -142,7 +142,7 @@ class Connection:
                 raise ConnectionError("Redis sent a malformed value")
             return data[:-2]
         if kind == b"*":
-            length = int(rest)
+            length = number(rest)
             if length < 0:
                 return None
             if length > MAX_ARRAY or depth >= MAX_DEPTH:
@@ -154,6 +154,13 @@ class Connection:
                 items.append({"error": str(item)} if isinstance(item, RedisError) else item)
             return items
         raise ConnectionError("Redis sent a reply of an unknown type")
+
+
+def number(data):
+    try:
+        return int(data)
+    except ValueError:
+        raise ConnectionError("Redis sent a number owl_redis.py does not read") from None
 
 
 def connect(access, database):

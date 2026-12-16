@@ -1125,8 +1125,9 @@ def open_access():
         record["clientFound"] = True
         record["awsFound"] = bool(shutil.which("aws"))
     if engine == "REDIS":
-        record["clientFound"] = True
         record["redisCliFound"] = bool(shutil.which("redis-cli"))
+        # with a user, connect is owl_redis.py (Python only); without one, it is redis-cli --askpass
+        record["clientFound"] = True if opened["rolePassword"] else record["redisCliFound"]
     write_private(directory / "state.json", json.dumps(record) + "\n", 0o600)
     public = dict(record)
     if engine == "GARAGE":
