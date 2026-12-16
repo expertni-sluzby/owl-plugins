@@ -95,6 +95,7 @@ MAX_FRAME_BYTES = 16 * 1024 * 1024
 HEARTBEAT_SECONDS = 2
 IDLE_PING_SECONDS = 25
 READY_WAIT_SECONDS = 20
+CLOSE_WAIT_SECONDS = 5.0
 
 
 def fail(message, code=1):
@@ -988,18 +989,23 @@ def tunnel_url(base, path):
     return scheme + (path if path.startswith("/") else "/" + path)
 
 
-def remove_local(directory):
-    if not directory.is_dir():
-        return
-    for child in directory.iterdir():
+def remove_local(directory, wait=0.0):
+    """Remove the access's folder. Windows keeps a file a process still holds (the bridge's log until
+    the bridge has ended), so a caller that just stopped the bridge waits up to `wait` seconds."""
+    deadline = time.monotonic() + wait
+    while directory.is_dir():
+        for child in directory.iterdir():
+            try:
+                child.unlink()
+            except OSError:
+                pass
         try:
-            child.unlink()
+            directory.rmdir()
         except OSError:
             pass
-    try:
-        directory.rmdir()
-    except OSError:
-        pass
+        if not directory.is_dir() or time.monotonic() >= deadline:
+            return
+        time.sleep(0.1)
 
 
 def open_access():
@@ -1202,7 +1208,8 @@ def close_access(args):
     url, token, opener = session()
     status, parsed = revoke(opener, url, token, grant_id)
     stopped = stop_bridge(directory, record)
-    remove_local(directory)
+    # the bridge touches "exited" before its process ends and lets go of its log
+    remove_local(directory, wait=CLOSE_WAIT_SECONDS)
     if status not in (200, 204):
         fail(owl_message(status, parsed) + (". The local bridge was stopped." if stopped else "."))
     emit({"grantId": grant_id, "closed": True, "bridgeStopped": stopped})
