@@ -6,12 +6,15 @@ output holds no secret. Nothing leaves 127.0.0.1. Standard library only.
 """
 
 import base64
+import contextlib
 import hashlib
 import importlib
+import io
 import json
 import os
 import shutil
 import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -28,6 +31,7 @@ import owl_db_tunnel  # noqa: E402
 import owl_s3  # noqa: E402
 import owl_redis  # noqa: E402
 import owl_rabbitmq  # noqa: E402
+import owl_es  # noqa: E402
 
 SCRIPT = ROOT / "scripts" / "owl_db_tunnel.py"
 TOKEN = "owl_pat_test-vector"
@@ -502,6 +506,198 @@ def rabbitmq_checks():
     return failed
 
 
+ES_NAME = "es1-es-http.owl-infra-es.svc"
+# a PEM-shaped authority for the open check; owl_es.py's TLS checks use certificates made by make_es_tls
+PLACEHOLDER_CA = "-----BEGIN CERTIFICATE-----\nMIIBtest\n-----END CERTIFICATE-----\n"
+
+
+def make_es_tls(directory):
+    """A stand-in of ECK's chain, made now with openssl (no key is kept in the repository): the cluster's CA,
+    a certificate for ES_NAME, one for another name, and an unrelated CA. None when openssl is missing."""
+    openssl = shutil.which("openssl")
+    if not openssl:
+        return None
+    ext = directory / "ext.cnf"
+    ext.write_text("[server]\nsubjectAltName = DNS:%s, DNS:es1-es-http\nbasicConstraints = CA:FALSE\n"
+                   "extendedKeyUsage = serverAuth\n[wrong]\nsubjectAltName = DNS:es1-es-http.elsewhere.svc\n"
+                   "basicConstraints = CA:FALSE\nextendedKeyUsage = serverAuth\n" % ES_NAME)
+
+    def run_openssl(*args):
+        subprocess.run([openssl, *args], cwd=str(directory), capture_output=True, check=True, timeout=120)
+
+    try:
+        for name, subject in (("ca", "/OU=es1/CN=es1-http"), ("other-ca", "/CN=another-ca")):
+            run_openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", name + ".key", "-out",
+                        name + ".crt", "-days", "2", "-subj", subject,
+                        "-addext", "basicConstraints=critical,CA:TRUE",
+                        "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+        for name in ("server", "wrong"):
+            run_openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", name + ".key", "-out", name + ".csr",
+                        "-subj", "/OU=es1/CN=es1-es-http")
+            run_openssl("x509", "-req", "-in", name + ".csr", "-CA", "ca.crt", "-CAkey", "ca.key",
+                        "-CAcreateserial", "-out", name + ".crt", "-days", "2", "-extfile", "ext.cnf",
+                        "-extensions", name)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    return directory
+
+
+class FakeElasticsearch(BaseHTTPRequestHandler):
+    """A loopback stand-in of Elasticsearch over TLS (a test CA's certificate); answers from the class's table."""
+
+    calls = []
+    answers = {}
+
+    def log_message(self, *args):
+        pass
+
+    def _answer(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+        FakeElasticsearch.calls.append((self.command, self.path, body, self.headers.get("Authorization"),
+                                        self.headers.get("Content-Type"), self.headers.get("Host")))
+        status, payload = FakeElasticsearch.answers.get((self.command, self.path.split("?")[0]),
+                                                        (404, {"error": {"type": "index_not_found_exception",
+                                                                         "reason": "no such index"}}))
+        data = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_PUT = do_POST = do_DELETE = _answer
+
+
+def tls_server(tls, certificate):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeElasticsearch)
+    server.daemon_threads = True
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(str(tls / (certificate + ".crt")), str(tls / (certificate + ".key")))
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def refused(function, *args):
+    """(stderr text, exit code) of a call that must end with owl's fail()."""
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        try:
+            function(*args)
+        except SystemExit as stop:
+            return err.getvalue(), stop.code
+    return err.getvalue(), None
+
+
+def elasticsearch_checks():
+    """owl_es.py's TLS client against loopback stand-ins, and the access files open writes."""
+    failed = 0
+    work = Path(tempfile.mkdtemp(prefix="owl-es-test-"))
+    ES_TLS = make_es_tls(work)
+    if ES_TLS is None:
+        print("skip the Elasticsearch TLS client checks (no openssl to make test certificates)")
+        shutil.rmtree(str(work), ignore_errors=True)
+        return 0
+    good = tls_server(ES_TLS, "server")
+    wrong = tls_server(ES_TLS, "wrong")
+    key = "ZW5jb2RlZDprZXk="
+    access = {"host": "127.0.0.1", "port": good.server_address[1], "serverName": ES_NAME,
+              "caFile": str(ES_TLS / "ca.crt"), "apiKey": key}
+    FakeElasticsearch.answers = {
+        ("GET", "/"): (200, {"cluster_name": "es1", "version": {"number": "9.4.3"}}),
+        ("GET", "/_cat/indices"): (200, [{"index": "orders", "docs.count": "3"}]),
+        ("POST", "/orders/_search"): (200, {"hits": {"total": {"value": 3}, "hits": []}}),
+        ("POST", "/_bulk"): (200, {"errors": True, "took": 4, "items": [
+            {"index": {"_index": "orders", "_id": "1", "status": 201}},
+            {"index": {"_index": "new", "_id": "2", "status": 403, "error": {
+                "type": "security_exception", "reason": "action [indices:admin/auto_create] is unauthorized"}}}]}),
+        ("DELETE", "/orders"): (403, {"error": {"type": "security_exception",
+                                                "reason": "action [indices:admin/delete] is unauthorized"}}),
+        ("GET", "/_security/user"): (401, {"error": {"type": "security_exception", "reason": "unable to authenticate"}}),
+    }
+    try:
+        pinged = owl_es.cmd_ping(access)
+        listed = owl_es.cmd_indices(access, [])
+        searched = owl_es.cmd_search(access, ["orders", "--size", "5"])
+        ndjson = work / "load.ndjson"
+        ndjson.write_text('{"index":{"_index":"orders","_id":"1"}}\n{"a":1}\n{"index":{"_index":"new","_id":"2"}}\n{"a":2}')
+        bulk = owl_es.cmd_bulk(access, [str(ndjson)])
+        calls = FakeElasticsearch.calls
+        failed += not check(
+            "the Elasticsearch client speaks TLS to the cluster's name through 127.0.0.1, sends the API key, "
+            "and reports bulk failures",
+            pinged == {"ok": True, "cluster": "es1", "version": "9.4.3", "serverName": ES_NAME}
+            and listed == [{"index": "orders", "docs.count": "3"}]
+            and searched["hits"]["total"]["value"] == 3
+            and json.loads(calls[2][2]) == {"query": {"match_all": {}}, "size": 5}
+            and calls[3][4] == "application/x-ndjson" and calls[3][2].endswith(b"\n")
+            and bulk["errors"] is True and bulk["items"] == 2 and len(bulk["failures"]) == 1
+            and "auto_create" in bulk["failures"][0]["error"]
+            and all(call[3] == "ApiKey " + key for call in calls)
+            and all(call[5].startswith(ES_NAME + ":") for call in calls),
+            "%r" % calls,
+        )
+        before = len(FakeElasticsearch.calls)
+        other_ca = dict(access, caFile=str(ES_TLS / "other-ca.crt"))
+        err_ca, code_ca = refused(owl_es.cmd_ping, other_ca)
+        err_name, code_name = refused(owl_es.cmd_ping, dict(access, port=wrong.server_address[1]))
+        failed += not check(
+            "the client refuses another authority and a certificate for another name, before sending the key",
+            code_ca == 1 and code_name == 1 and "did not verify" in err_ca and "did not verify" in err_name
+            and len(FakeElasticsearch.calls) == before and key not in err_ca + err_name,
+            "%r %r / %r %r" % (code_ca, err_ca, code_name, err_name),
+        )
+        err_level, code_level = refused(owl_es.cmd_api, access, ["DELETE", "/orders"])
+        err_key, code_key = refused(owl_es.cmd_api, access, ["GET", "/_security/user"])
+        failed += not check(
+            "a 403 names the level and Elasticsearch's reason, a 401 the key, and neither prints the key",
+            code_level == 1 and "level does not allow" in err_level and "indices:admin/delete" in err_level
+            and code_key == 1 and "refused the API key" in err_key and key not in err_level + err_key,
+            "%r / %r" % (err_level, err_key),
+        )
+
+        tls = {"serverName": ES_NAME, "caCertificate": (ES_TLS / "ca.crt").read_text()}
+        directory = work / "66666666-6666-4666-8666-666666666666"
+        directory.mkdir()
+        commands, secret = owl_db_tunnel.connect_commands(directory, "ELASTICSEARCH", 19200, None,
+                                                          "owl-es-a-0a1b2c3d", key, "SERVICE", tls)
+        stored = json.loads(secret.read_text()) if secret else {}
+        curl_config = (directory / "curl.cfg").read_text() if (directory / "curl.cfg").is_file() else ""
+        failed += not check(
+            "an Elasticsearch access keeps the key in its own files: es.json, the CA and curl's config",
+            stored.get("apiKey") == key and stored.get("serverName") == ES_NAME
+            and Path(stored.get("caFile", "/nonexistent")).read_text() == tls["caCertificate"]
+            and commands["url"] == "https://%s:19200/" % ES_NAME and "owl_es.py" in commands["connect"]
+            and "curl.cfg" in commands["curl"] and "ApiKey " + key in curl_config
+            and "resolve = \"%s:19200:127.0.0.1\"" % ES_NAME in curl_config
+            and all(key not in value for value in commands.values() if isinstance(value, str))
+            and (sys.platform.startswith("win") or stat.S_IMODE(secret.stat().st_mode) == 0o600),
+            "%r %r" % (commands, curl_config),
+        )
+        bare_dir = work / "77777777-7777-4777-8777-777777777777"
+        bare_dir.mkdir()
+        bare, bare_secret = owl_db_tunnel.connect_commands(bare_dir, "ELASTICSEARCH", 19200, None, None, None,
+                                                           "SERVICE", tls)
+        none_dir = work / "88888888-8888-4888-8888-888888888888"
+        none_dir.mkdir()
+        unchecked, unchecked_secret = owl_db_tunnel.connect_commands(
+            none_dir, "ELASTICSEARCH", 19200, None, "owl-es-a-0a1b2c3d", key, "SERVICE",
+            {"serverName": "bad name;rm", "caCertificate": None})
+        failed += not check(
+            "without a key the access gives curl with the CA and the name; without them no key is written",
+            bare_secret is None and "--cacert" in bare["connect"] and "--resolve %s:19200:127.0.0.1" % ES_NAME
+            in bare["connect"] and unchecked_secret is None and unchecked.get("unchecked") is True
+            and not any(none_dir.iterdir()),
+            "%r %r" % (bare, unchecked),
+        )
+    finally:
+        good.shutdown()
+        wrong.shutdown()
+        shutil.rmtree(str(work), ignore_errors=True)
+    return failed
+
+
 def hook_checks(work, env, url):
     """The two PreToolUse hooks of hooks/hooks.json write what the script reads."""
     failed = 0
@@ -567,6 +763,7 @@ def main():
     failed = unit_checks()
     failed += redis_checks()
     failed += rabbitmq_checks()
+    failed += elasticsearch_checks()
     windows = sys.platform.startswith("win")
     work = Path(tempfile.mkdtemp(prefix="owl-db-tunnel-test-"))
     home = work / "home"
@@ -914,6 +1111,34 @@ def main():
             ignored.returncode != 0 and b"not the web management" in ignored.stderr
             and any(path.endswith("/revoke") for path in owl.paths) and not state.exists(),
             "code %s err %r paths %r" % (ignored.returncode, ignored.stderr, owl.paths),
+        )
+
+        # an Elasticsearch access: owl's tls answer becomes the access's CA file and name
+        es_grant = dict(created["grant"], engine="ELASTICSEARCH", roleName="owl-es-reader-0a1b2c3d",
+                        targetDatabase=None, targetLabel="search", endpoint="SERVICE", targetPort=9200)
+        owl.create_body = {"grant": es_grant, "credentials": SEALED,
+                           "tls": {"serverName": ES_NAME, "caCertificate": PLACEHOLDER_CA}}
+        es_run = run(["open"], env, '{"targetType":"INFRA_SERVICE","targetId":"%s","level":"READ",'
+                                    '"reason":"look"}' % GRANT)
+        out, err = es_run.stdout.decode(), es_run.stderr.decode()
+        opened_es = json.loads(out) if es_run.returncode == 0 and out else {}
+        es_file = state / "es.json"
+        es_access = json.loads(es_file.read_text()) if es_file.is_file() else {}
+        failed += not check(
+            "an Elasticsearch access writes the key, the CA and the name, and prints none of the key",
+            es_run.returncode == 0 and opened_es.get("serverName") == ES_NAME
+            and opened_es.get("url") == "https://%s:%s/" % (ES_NAME, opened_es.get("localPort"))
+            and "owl_es.py" in opened_es.get("connect", "") and opened_es.get("clientFound") is True
+            and PASSWORD not in out + err and TUNNEL not in out + err and TOKEN not in out + err
+            and es_access.get("apiKey") == PASSWORD and (state / "ca.pem").is_file()
+            and (windows or stat.S_IMODE(es_file.stat().st_mode) == 0o600),
+            "code %s stdout %r stderr %r" % (es_run.returncode, out, err),
+        )
+        closed_es = run(["close", GRANT], env)
+        failed += not check(
+            "closing the Elasticsearch access removes its key files",
+            closed_es.returncode == 0 and not state.exists(),
+            "code %s err %r" % (closed_es.returncode, closed_es.stderr),
         )
     finally:
         owl.shutdown()

@@ -1,5 +1,5 @@
 ---
-description: Open a temporary tunnel from this computer to a PostgreSQL, MySQL or MS SQL Server database, a Garage (S3) storage, a Redis or a RabbitMQ, in owl, use it, and close it again. Use when the user wants to connect to a database owl runs, query it, load data, read or upload files of an owl storage, look at or change the keys of an owl Redis, look at the queues of an owl RabbitMQ or publish to it, or close that access.
+description: Open a temporary tunnel from this computer to a PostgreSQL, MySQL or MS SQL Server database, a Garage (S3) storage, a Redis, a RabbitMQ or an Elasticsearch, in owl, use it, and close it again. Use when the user wants to connect to a database owl runs, query it, load data, read or upload files of an owl storage, look at or change the keys of an owl Redis, look at the queues of an owl RabbitMQ or publish to it, search or load an owl Elasticsearch, or close that access.
 argument-hint: "[application or database]"
 ---
 
@@ -11,7 +11,8 @@ object storage) opens the same way: the tunnel leads to its S3 API, and a
 level gives a temporary access key (section 6). A Redis service opens the same
 way too: a level gives a temporary Redis user (section 7), and so does a
 RabbitMQ: its AMQP port or its web management, and a temporary RabbitMQ user
-(section 8). The tunnel listens on this
+(section 8), and an Elasticsearch: its HTTPS API and a temporary API key
+(section 9). The tunnel listens on this
 computer. A super admin must have switched the feature on (Settings, Database
 access). The account that owns the token must be an admin of the application,
 or an admin of every application bound to a shared service.
@@ -308,3 +309,47 @@ exchange `""` sends to the queue named by the routing key. Ask before
 purge cannot be undone. "the access's level does not allow this" means the
 level is too low. When the access ends, owl closes the user's connections
 and deletes the user.
+
+## 9. Elasticsearch
+
+An Elasticsearch target has `engine` `ELASTICSEARCH` and no `database`. The
+tunnel leads to its HTTPS API (local port 19200). The connection is TLS to the
+cluster itself: its certificate names the cluster's Service, not 127.0.0.1.
+owl's answer gives that name and the cluster's certificate authority; `open`
+writes the authority to the access's `ca.pem` and every client checks the
+certificate against both. Never turn that check off (no `-k`, no
+`--insecure`, no `verify=False`).
+
+Levels, on every index: `READ` searches and reads documents and mappings;
+`WRITE` also indexes, updates and deletes documents (which may add fields to a
+mapping) but creates no index; `OWNER` also creates and deletes indices and
+changes their mappings and settings. No level reaches users, API keys,
+cluster settings, snapshots or pipelines. Without a level the user logs in
+with credentials of their own.
+
+The answer has `user` (the key's name), `url` (`https://<serverName>:<port>/`),
+`serverName` and `caFile`. The key itself is in the access's `es.json` and in
+`curl.cfg`, which you never read or print. `connect` checks the key with the
+plugin's client; `curl` runs curl with the access's config file (the key, the
+authority and the mapping of `serverName` to 127.0.0.1) and takes a path:
+`<curl> https://<serverName>:<port>/_cat/indices?v`.
+
+The plugin's client is `owl_es.py`, next to the tunnel script, called with the
+same Python and the access id; the answers are JSON:
+
+```bash
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_es.py" <grantId> indices [<pattern>]
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_es.py" <grantId> mapping <index>
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_es.py" <grantId> search <index> ['<json body>' | -] [--size N]
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_es.py" <grantId> count <index> ['<json query>' | -]
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_es.py" <grantId> get <index> <id>
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_es.py" <grantId> bulk <file.ndjson | ->
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_es.py" <grantId> api GET /_cluster/health
+```
+
+Ask before `bulk` or a changing `api` call (PUT, POST that writes, DELETE),
+and name the index first: a delete cannot be undone. `bulk` reports each
+refused document. "the access's level does not allow this" means the level
+is too low; "did not verify" means the certificate did not match — stop and
+tell the user, never work around it. The key expires with the access; when
+the access ends, owl invalidates it.

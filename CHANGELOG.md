@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0
+
+- Elasticsearch through the same tunnel. An owl that answers an access with
+  its TLS details (`tls`, newer than the one that added RabbitMQ) opens an
+  access to an Elasticsearch service it runs: the local port 19200 leads to its
+  HTTPS API, and a level gives a temporary API key (READ, WRITE, OWNER; never
+  users, keys or cluster settings) that expires with the access. `open` writes
+  the cluster's certificate authority (`ca.pem`), the key (`es.json`) and a curl
+  config (`curl.cfg`) into the access's own folder and never prints the key.
+- New `scripts/owl_es.py`: an HTTPS client with no dependencies that connects to
+  127.0.0.1 and checks the cluster's certificate against owl's authority and the
+  certificate's own name — `ping`, `indices`, `mapping`, `search`, `count`,
+  `get`, `bulk`, `api`.
+
 ## 0.10.0
 
 - RabbitMQ through the same tunnel. An owl that knows the access endpoint

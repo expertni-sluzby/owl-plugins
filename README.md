@@ -21,7 +21,7 @@ runs the plugin's MCP server — and adds five skills and a check:
   checks, with what to do about a failing one.
 - **Database tunnel.** Open a time-limited tunnel from this computer to a
   PostgreSQL, MySQL or MS SQL Server database owl knows, or to a Garage (S3)
-  storage, a Redis or a RabbitMQ owl runs, use it, and close it. The tunnel token and the
+  storage, a Redis, a RabbitMQ or an Elasticsearch owl runs, use it, and close it. The tunnel token and the
   temporary password (for Garage: the temporary secret key) stay on this computer. Needs
   Python 3.8 or newer here. In Claude Code it uses the plugin's settings; in
   Grok and elsewhere the address and the token in a file of yours (see
@@ -45,7 +45,8 @@ See [Privacy](#privacy) for what the plugin sends and where.
   too). A Garage storage needs no client: `scripts/owl_s3.py` lists, downloads
   and uploads its files with Python alone (the AWS CLI works too). Neither does
   a Redis: `scripts/owl_redis.py` sends it commands (`redis-cli` works too), nor
-  a RabbitMQ: `scripts/owl_rabbitmq.py` works with its queues. The
+  a RabbitMQ: `scripts/owl_rabbitmq.py` works with its queues, nor an
+  Elasticsearch: `scripts/owl_es.py` searches and loads it over checked TLS. The
   tunnel skill checks this first and asks before it installs
   anything.
 - Only for the **manifest check**, optional: `sh` and `curl` (Git Bash on
@@ -337,6 +338,18 @@ works with Python alone (`peek` puts the messages back). For AMQP, the full
 URL with the password is in a file of the access (`amqpUrlFile`) for your own
 client. owl closes the user's connections and deletes the user when the
 access ends.
+
+**An Elasticsearch.** The same `open` leads to its HTTPS API (local 19200), and
+a level gives a temporary API key: READ searches and reads, WRITE also writes
+documents (no index created), OWNER also creates and deletes indices; no level
+reaches users, keys or the cluster's settings. The connection is TLS to the
+cluster through the tunnel: owl names the cluster's certificate authority and
+the name its certificate carries, `open` keeps the authority in the access's
+`ca.pem`, and `scripts/owl_es.py <access id> indices | search | get | count |
+bulk | api …` checks the certificate against both, with Python alone. The key
+stays in the access's own folder, together with a curl config for this access
+(`curl` in the answer). The key expires with the access, and owl invalidates
+it when the access ends.
 
 `python3 -I scripts/owl_db_tunnel.py check` (on Windows `py -3 -I …`) reports
 what is missing without showing the token; the skill runs it first. The
