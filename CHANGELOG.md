@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.0
+
+- RabbitMQ through the same tunnel. An owl that knows the access endpoint
+  (`endpoint` in the request, newer than the one that added Redis) opens an
+  access to a RabbitMQ service it runs: to its AMQP port (local 15673), or with
+  `"endpoint":"MANAGEMENT"` to its web management (local 16672); a level gives
+  a temporary RabbitMQ user (READ sees queues but no message, WRITE, OWNER;
+  never users or policies). `open` writes the password into the access's own
+  folder (`rabbitmq.json`, and for AMQP `amqp-url`, the full URL for your
+  client) and never prints it.
+- New `scripts/owl_rabbitmq.py`: a client of the management HTTP API with no
+  dependencies — `queues`, `exchanges`, `bindings`, `vhosts`, `peek` (messages
+  put back), `publish`, `purge`, `api`, and `ping` on either endpoint.
+
 ## 0.9.0
 
 - Redis through the same tunnel. An owl newer than 1.0.60 opens an access to a

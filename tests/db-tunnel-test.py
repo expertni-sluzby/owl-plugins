@@ -27,6 +27,7 @@ import owl_seal  # noqa: E402
 import owl_db_tunnel  # noqa: E402
 import owl_s3  # noqa: E402
 import owl_redis  # noqa: E402
+import owl_rabbitmq  # noqa: E402
 
 SCRIPT = ROOT / "scripts" / "owl_db_tunnel.py"
 TOKEN = "owl_pat_test-vector"
@@ -121,7 +122,12 @@ class Owl(BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
-        self.rfile.read(length)
+        raw = self.rfile.read(length)
+        if self.path == "/api/database-access":
+            try:
+                self.server.bodies.append(json.loads(raw.decode("utf-8")))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.server.bodies.append(None)
         self.server.paths.append(self.path)
         self.server.auth_ok.append(self.headers.get("Authorization") == "Bearer " + TOKEN)
         if self.path.endswith("/revoke"):
@@ -135,6 +141,7 @@ def serve(create_body):
     server.daemon_threads = True
     server.paths = []
     server.auth_ok = []
+    server.bodies = []
     server.tunnel_auth = []
     server.tunnel_origin = []
     server.refuse_tunnel = False
@@ -396,6 +403,105 @@ def redis_checks():
     return failed
 
 
+class FakeManagement(BaseHTTPRequestHandler):
+    """A loopback stand-in of RabbitMQ's management API; answers from the class's table."""
+
+    calls = []
+    answers = {}
+
+    def log_message(self, *args):
+        pass
+
+    def _answer(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+        FakeManagement.calls.append((self.command, self.path, body, self.headers.get("Authorization")))
+        status, payload = FakeManagement.answers.get((self.command, self.path.split("?")[0]),
+                                                     (404, {"error": "Object Not Found", "reason": "Not Found"}))
+        data = b"" if payload is None else json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_PUT = do_POST = do_DELETE = _answer
+
+
+def rabbitmq_checks():
+    """owl_rabbitmq.py's management client against a loopback stand-in, and the access files open writes."""
+    failed = 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeManagement)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    access = {"host": "127.0.0.1", "port": server.server_address[1], "user": "owl-rabbitmq-a-0a1b2c3d",
+              "password": "p@ss/word", "endpoint": "MANAGEMENT"}
+    FakeManagement.answers = {
+        ("GET", "/api/queues/%2F"): (200, [{"name": "orders", "messages": 3}]),
+        ("POST", "/api/queues/%2F/orders/get"): (200, [{"payload": "m1", "redelivered": False}]),
+        ("POST", "/api/exchanges/%2F/amq.default/publish"): (200, {"routed": True}),
+        ("DELETE", "/api/queues/orders%20v2/q%2Fx/contents"): (403, {"error": "access_refused",
+                                                                     "reason": "ACCESS_REFUSED - read access"}),
+    }
+    work = Path(tempfile.mkdtemp(prefix="owl-rabbitmq-test-"))
+    try:
+        listed = owl_rabbitmq.cmd_list(access, "queues", [])
+        peeked = owl_rabbitmq.cmd_peek(access, ["orders", "--count", "2"])
+        published = owl_rabbitmq.cmd_publish(access, ["", "orders", "hello"])
+        expected_auth = "Basic " + base64.b64encode(b"owl-rabbitmq-a-0a1b2c3d:p@ss/word").decode()
+        peek_body = json.loads(FakeManagement.calls[1][2])
+        failed += not check(
+            "the RabbitMQ client calls the management API as the access's user, escapes the default vhost and "
+            "puts peeked messages back",
+            listed == [{"name": "orders", "messages": 3}] and peeked[0]["payload"] == "m1"
+            and published == {"routed": True}
+            and all(call[3] == expected_auth for call in FakeManagement.calls)
+            and FakeManagement.calls[0][1].startswith("/api/queues/%2F?columns=")
+            and peek_body == {"count": 2, "ackmode": "ack_requeue_true", "encoding": "auto", "truncate": 50000}
+            and json.loads(FakeManagement.calls[2][2])["routing_key"] == "orders",
+            "%r" % FakeManagement.calls,
+        )
+        refused = subprocess.run([sys.executable, "-I", "-c", (
+            "import sys; sys.path.insert(0, %r); import owl_rabbitmq; "
+            "owl_rabbitmq.cmd_purge(%r, ['q/x', '--vhost', 'orders v2'])") % (str(ROOT / "scripts"), access)],
+            capture_output=True, timeout=60)
+        failed += not check(
+            "a refusal names the level, escapes the names and never prints the password",
+            refused.returncode == 1 and b"level does not allow" in refused.stderr
+            and b"p@ss/word" not in refused.stdout + refused.stderr,
+            "code %s err %r" % (refused.returncode, refused.stderr),
+        )
+        management = work / "44444444-4444-4444-8444-444444444444"
+        management.mkdir()
+        web, web_secret = owl_db_tunnel.connect_commands(management, "RABBITMQ", 16672, None,
+                                                         "owl-rabbitmq-a-0a1b2c3d", "p@ss/word", "MANAGEMENT")
+        amqp_dir = work / "55555555-5555-4555-8555-555555555555"
+        amqp_dir.mkdir()
+        amqp, amqp_secret = owl_db_tunnel.connect_commands(amqp_dir, "RABBITMQ", 15673, None,
+                                                           "owl-rabbitmq-a-0a1b2c3d", "p@ss/word", "SERVICE")
+        url_file = Path(amqp.get("amqpUrlFile", "/nonexistent"))
+        failed += not check(
+            "a RabbitMQ access keeps the password in its own files: the management address, or an AMQP URL file",
+            web.get("web") == "http://127.0.0.1:16672/" and "owl_rabbitmq.py" in web["connect"]
+            and "amqpUrlFile" not in web and json.loads(web_secret.read_text())["endpoint"] == "MANAGEMENT"
+            and amqp.get("amqpUrl") == "amqp://owl-rabbitmq-a-0a1b2c3d@127.0.0.1:15673/%2F"
+            and json.loads(amqp_secret.read_text())["endpoint"] == "SERVICE"
+            and url_file.read_text().strip() == "amqp://owl-rabbitmq-a-0a1b2c3d:p%40ss%2Fword@127.0.0.1:15673/%2F"
+            and all("p@ss/word" not in value and "p%40ss" not in value for value in list(web.values()) + list(amqp.values()))
+            and (sys.platform.startswith("win") or stat.S_IMODE(url_file.stat().st_mode) == 0o600),
+            "%r %r" % (web, amqp),
+        )
+        bare, bare_secret = owl_db_tunnel.connect_commands(work, "RABBITMQ", 15673, None, None, None, "SERVICE")
+        failed += not check(
+            "a RabbitMQ access without a level writes nothing and offers the URL with a placeholder",
+            bare_secret is None and bare["connect"] == "amqp://<user>@127.0.0.1:15673/%2F",
+            "%r" % bare,
+        )
+    finally:
+        server.shutdown()
+        shutil.rmtree(str(work), ignore_errors=True)
+    return failed
+
+
 def hook_checks(work, env, url):
     """The two PreToolUse hooks of hooks/hooks.json write what the script reads."""
     failed = 0
@@ -460,6 +566,7 @@ def hook_checks(work, env, url):
 def main():
     failed = unit_checks()
     failed += redis_checks()
+    failed += rabbitmq_checks()
     windows = sys.platform.startswith("win")
     work = Path(tempfile.mkdtemp(prefix="owl-db-tunnel-test-"))
     home = work / "home"
@@ -765,6 +872,36 @@ def main():
             "closing the Redis access removes its password files",
             closed_redis.returncode == 0 and not state.exists(),
             "code %s err %r" % (closed_redis.returncode, closed_redis.stderr),
+        )
+
+        # a RabbitMQ access to the web management: the endpoint goes to owl, the port is the management's
+        rabbit_grant = dict(created["grant"], engine="RABBITMQ", roleName="owl-rabbitmq-reader-0a1b2c3d",
+                            targetDatabase=None, targetLabel="queue", endpoint="MANAGEMENT", targetPort=15672)
+        owl.create_body = {"grant": rabbit_grant, "credentials": SEALED}
+        owl.bodies.clear()
+        rabbit_run = run(["open"], env, '{"targetType":"INFRA_SERVICE","targetId":"%s","level":"READ",'
+                                        '"endpoint":"MANAGEMENT","reason":"look"}' % GRANT)
+        out, err = rabbit_run.stdout.decode(), rabbit_run.stderr.decode()
+        opened_rabbit = json.loads(out) if rabbit_run.returncode == 0 and out else {}
+        rabbit_file = state / "rabbitmq.json"
+        rabbit_access = json.loads(rabbit_file.read_text()) if rabbit_file.is_file() else {}
+        sent = owl.bodies[0] if owl.bodies else {}
+        failed += not check(
+            "a RabbitMQ management access asks owl for the endpoint and prints the address, never the password",
+            rabbit_run.returncode == 0 and sent.get("endpoint") == "MANAGEMENT"
+            and opened_rabbit.get("endpoint") == "MANAGEMENT"
+            and opened_rabbit.get("web") == "http://127.0.0.1:%s/" % opened_rabbit.get("localPort")
+            and "owl_rabbitmq.py" in opened_rabbit.get("connect", "") and opened_rabbit.get("clientFound") is True
+            and PASSWORD not in out + err and TUNNEL not in out + err and TOKEN not in out + err
+            and rabbit_access.get("password") == PASSWORD and rabbit_access.get("endpoint") == "MANAGEMENT"
+            and (windows or stat.S_IMODE(rabbit_file.stat().st_mode) == 0o600),
+            "code %s stdout %r stderr %r sent %r" % (rabbit_run.returncode, out, err, sent),
+        )
+        closed_rabbit = run(["close", GRANT], env)
+        failed += not check(
+            "closing the RabbitMQ access removes its password files",
+            closed_rabbit.returncode == 0 and not state.exists(),
+            "code %s err %r" % (closed_rabbit.returncode, closed_rabbit.stderr),
         )
     finally:
         owl.shutdown()

@@ -21,7 +21,7 @@ runs the plugin's MCP server — and adds five skills and a check:
   checks, with what to do about a failing one.
 - **Database tunnel.** Open a time-limited tunnel from this computer to a
   PostgreSQL, MySQL or MS SQL Server database owl knows, or to a Garage (S3)
-  storage or a Redis owl runs, use it, and close it. The tunnel token and the
+  storage, a Redis or a RabbitMQ owl runs, use it, and close it. The tunnel token and the
   temporary password (for Garage: the temporary secret key) stay on this computer. Needs
   Python 3.8 or newer here. In Claude Code it uses the plugin's settings; in
   Grok and elsewhere the address and the token in a file of yours (see
@@ -44,7 +44,8 @@ See [Privacy](#privacy) for what the plugin sends and where.
   assistant is to run queries (`psql`, `mysql` or `sqlcmd`; any GUI client works
   too). A Garage storage needs no client: `scripts/owl_s3.py` lists, downloads
   and uploads its files with Python alone (the AWS CLI works too). Neither does
-  a Redis: `scripts/owl_redis.py` sends it commands (`redis-cli` works too). The
+  a Redis: `scripts/owl_redis.py` sends it commands (`redis-cli` works too), nor
+  a RabbitMQ: `scripts/owl_rabbitmq.py` works with its queues. The
   tunnel skill checks this first and asks before it installs
   anything.
 - Only for the **manifest check**, optional: `sh` and `curl` (Git Bash on
@@ -325,6 +326,17 @@ level reaches the server's administration. `scripts/owl_redis.py <access id>
 keys without `KEYS`. The password stays in the access's own folder, together
 with a `redis-cli` wrapper for this access (`redisCli` in the answer). owl
 deletes the user when the access ends.
+
+**A RabbitMQ.** The same `open` leads to its AMQP port (local 15673), or with
+`"endpoint":"MANAGEMENT"` to its web management (local 16672), and a level
+gives a temporary RabbitMQ user: READ sees queues and counts but no message,
+WRITE also gets, publishes and purges, OWNER also declares and deletes queues
+and exchanges; no level reaches users or policies. Over the management,
+`scripts/owl_rabbitmq.py <access id> queues | peek | publish | purge | api …`
+works with Python alone (`peek` puts the messages back). For AMQP, the full
+URL with the password is in a file of the access (`amqpUrlFile`) for your own
+client. owl closes the user's connections and deletes the user when the
+access ends.
 
 `python3 -I scripts/owl_db_tunnel.py check` (on Windows `py -3 -I …`) reports
 what is missing without showing the token; the skill runs it first. The

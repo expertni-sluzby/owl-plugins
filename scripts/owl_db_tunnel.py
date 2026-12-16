@@ -50,6 +50,13 @@ A Redis service opens the same way: the local port leads to Redis, and a level
 gives a temporary Redis user. owl_redis.py, next to this script, sends it
 commands through the access (one command per call, or scan).
 
+A RabbitMQ service opens the same way, to its AMQP port or, with
+"endpoint":"MANAGEMENT" in the request, to its web management and HTTP API;
+a level gives a temporary RabbitMQ user. owl_rabbitmq.py, next to this
+script, lists queues, peeks, publishes and purges through the management
+endpoint; on the AMQP port the user's own client connects with the URL in the
+access's amqp-url file.
+
 A token limited to selected applications cannot call these paths: owl's
 address does not name the application.
 """
@@ -80,12 +87,17 @@ import owl_seal  # noqa: E402
 
 MIN_PYTHON = (3, 8)
 WINDOWS = sys.platform.startswith("win")
-DEFAULT_PORTS = {"POSTGRES": 15432, "MYSQL": 13306, "MSSQL": 11433, "GARAGE": 13900, "REDIS": 16379}
+DEFAULT_PORTS = {"POSTGRES": 15432, "MYSQL": 13306, "MSSQL": 11433, "GARAGE": 13900, "REDIS": 16379,
+                 # AMQP: its own 5672 and the management's 15672 may both be held by a local RabbitMQ
+                 "RABBITMQ": 15673}
+# RabbitMQ's web management and HTTP API, the access's other endpoint (never its own 15672).
+MANAGEMENT_PORT = 16672
 # GARAGE: the AWS CLI is optional — owl_s3.py, next to this script, needs nothing but Python.
 # REDIS: redis-cli is optional too — owl_redis.py needs nothing but Python.
 CLIENTS = {"POSTGRES": "psql", "MYSQL": "mysql", "MSSQL": "sqlcmd", "GARAGE": "aws", "REDIS": "redis-cli"}
 S3_SCRIPT = Path(__file__).resolve().parent / "owl_s3.py"
 REDIS_SCRIPT = Path(__file__).resolve().parent / "owl_redis.py"
+RABBITMQ_SCRIPT = Path(__file__).resolve().parent / "owl_rabbitmq.py"
 # The S3 region of owl's Garage chart (garage.toml s3_region); SigV4 signs with it.
 GARAGE_REGION = "garage"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -916,7 +928,35 @@ def redis_commands(directory, port, user, password):
     return commands, secret
 
 
-def connect_commands(directory, engine, port, database, user, password):
+def rabbitmq_commands(directory, port, user, password, endpoint):
+    """RabbitMQ: owl_rabbitmq.py on either endpoint; the browser address, or an AMQP URL file for the user's client."""
+    management = endpoint == "MANAGEMENT"
+    commands = {}
+    if management:
+        commands["web"] = "http://127.0.0.1:%d/" % port
+    else:
+        commands["amqpUrl"] = "amqp://%s@127.0.0.1:%d/%%2F" % (user or "<user>", port)
+    if not password:
+        commands["connect"] = commands.get("web") or commands["amqpUrl"]
+        return commands, None
+    secret = directory / "rabbitmq.json"
+    write_private(secret, json.dumps({"host": "127.0.0.1", "port": port, "user": user, "password": password,
+                                      "endpoint": "MANAGEMENT" if management else "SERVICE"}) + "\n", 0o600)
+    grant_id = directory.name
+    sh_python, ps_python = python_command()
+    commands["connect"] = "%s -I %s %s ping" % (sh_python, shell_quote(str(RABBITMQ_SCRIPT)), grant_id)
+    if WINDOWS:
+        commands["connectPowerShell"] = "%s -I %s %s ping" % (ps_python, ps_quote(str(RABBITMQ_SCRIPT)), grant_id)
+    if not management:
+        # the full URL, password included, for the user's own AMQP client — in a file, never printed
+        url_file = directory / "amqp-url"
+        write_private(url_file, "amqp://%s:%s@127.0.0.1:%d/%%2F\n" % (
+            urllib.parse.quote(user, safe=""), urllib.parse.quote(password, safe=""), port), 0o600)
+        commands["amqpUrlFile"] = str(url_file)
+    return commands, secret
+
+
+def connect_commands(directory, engine, port, database, user, password, endpoint="SERVICE"):
     """({"connect": sh, "connectPowerShell": ps or absent}, secret file or None)."""
     if password and (not user or "\n" in password or "\r" in password):
         fail("owl's sealed password cannot be stored for the client")
@@ -924,6 +964,8 @@ def connect_commands(directory, engine, port, database, user, password):
         return storage_commands(directory, port, database, user, password)
     if engine == "REDIS":
         return redis_commands(directory, port, user, password)
+    if engine == "RABBITMQ":
+        return rabbitmq_commands(directory, port, user, password, endpoint)
     if not password:
         account = user or "<your-database-user>"
         name = database or "<database>"
@@ -1029,6 +1071,8 @@ def open_access():
         }
         if requested.get("level"):
             body["level"] = requested["level"]
+        if requested.get("endpoint"):
+            body["endpoint"] = requested["endpoint"]
     if requested.get("ttlMinutes") is not None:
         body["ttlMinutes"] = requested["ttlMinutes"]
     status, parsed = request_owl(opener, "POST", url + path, token, body)
@@ -1051,6 +1095,8 @@ def open_access():
     except ValueError as error:
         abort("%s." % error)
     engine = grant.get("engine") or "POSTGRES"
+    # an owl that knows no endpoint sends none: its access is the service's own port
+    endpoint_kind = "MANAGEMENT" if grant.get("endpoint") == "MANAGEMENT" else "SERVICE"
     directory = root / grant_id
     try:
         directory.mkdir(mode=0o700)
@@ -1062,7 +1108,7 @@ def open_access():
         process.stdin.write((json.dumps({
             "endpoint": endpoint,
             "tunnelToken": opened["tunnelToken"],
-            "port": DEFAULT_PORTS.get(engine, 15432),
+            "port": MANAGEMENT_PORT if endpoint_kind == "MANAGEMENT" else DEFAULT_PORTS.get(engine, 15432),
             "expiresAt": grant.get("expiresAt"),
         }) + "\n").encode("utf-8"))
         process.stdin.close()
@@ -1102,8 +1148,9 @@ def open_access():
     port = int(ready["localPort"])
     user = grant.get("roleName") if isinstance(grant.get("roleName"), str) else None
     database = grant.get("targetDatabase") if isinstance(grant.get("targetDatabase"), str) else None
-    commands, secret = connect_commands(directory, engine, port, database, user, opened["rolePassword"])
-    client = CLIENTS.get(engine, "psql")
+    commands, secret = connect_commands(directory, engine, port, database, user, opened["rolePassword"],
+                                        endpoint_kind)
+    client = "owl_rabbitmq.py" if engine == "RABBITMQ" else CLIENTS.get(engine, "psql")
     record = {
         "grantId": grant_id,
         "pid": ready.get("pid"),
@@ -1116,6 +1163,7 @@ def open_access():
         "targetLabel": grant.get("targetLabel"),
         "client": client,
         "clientFound": bool(shutil.which(client)),
+        "endpoint": endpoint_kind,
     }
     record.update(commands)
     if engine == "GARAGE":
@@ -1128,6 +1176,9 @@ def open_access():
         record["redisCliFound"] = bool(shutil.which("redis-cli"))
         # with a user, connect is owl_redis.py (Python only); without one, it is redis-cli --askpass
         record["clientFound"] = True if opened["rolePassword"] else record["redisCliFound"]
+    if engine == "RABBITMQ":
+        # owl_rabbitmq.py needs only Python; without a user there is nothing of ours to run
+        record["clientFound"] = bool(opened["rolePassword"])
     write_private(directory / "state.json", json.dumps(record) + "\n", 0o600)
     public = dict(record)
     if engine == "GARAGE":
@@ -1136,6 +1187,18 @@ def open_access():
             "head, buckets — see its --help); awsCli uses the AWS CLI with this access's own files. Any S3 "
             "client works at %s with path-style addressing and region %s. When finished, close this access."
             % (public["endpoint"], GARAGE_REGION))
+    elif engine == "RABBITMQ" and endpoint_kind == "MANAGEMENT":
+        public["note"] = (
+            "The password is not in this output. web is the management in a browser (log in as user; the "
+            "password is in this access's rabbitmq.json, which you do not print). connect checks the login with "
+            "owl_rabbitmq.py, which also lists queues, exchanges and bindings, peeks (the messages are put back), "
+            "publishes and purges — see its --help. When finished, close this access.")
+    elif engine == "RABBITMQ":
+        public["note"] = (
+            "The password is not in this output. amqpUrl has none; the full URL for an AMQP client is in the "
+            "file amqpUrlFile (readable only by you; give it to the client, do not print it). connect checks "
+            "that the broker answers. Queues and messages need an access with \"endpoint\":\"MANAGEMENT\". "
+            "When finished, close this access.")
     elif engine == "REDIS":
         public["note"] = (
             "The password is not in this output. connect sends PING with owl_redis.py, which sends any one "
@@ -1219,7 +1282,8 @@ def show_status():
             continue
         row = {key: record.get(key) for key in (
             "grantId", "localPort", "engine", "targetLabel", "expiresAt", "user", "bucket", "connect",
-            "connectPowerShell", "awsCli", "awsCliPowerShell", "redisCli", "redisCliPowerShell")
+            "connectPowerShell", "awsCli", "awsCliPowerShell", "redisCli", "redisCliPowerShell", "endpoint", "web",
+            "amqpUrl")
             if key in record}
         row["bridgeRunning"] = bridge_alive(child)
         rows.append(row)
