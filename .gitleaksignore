@@ -1,0 +1,8 @@
+# Confirmed gitleaks false positives (security-baseline, job secrets), one
+# fingerprint per line: <commit>:<file>:<rule>:<line>, as the run's
+# `baseline-secrets` artifact lists them. Only for something verified NOT to be
+# a live credential. For a new test value, a trailing `gitleaks:allow` comment
+# on its line is the way; this file is for history.
+
+# The Elasticsearch client's test API key: base64 of "encoded:key", made up.
+ef25e30a72e8d8c5f0392b0d04a3a2f345a850e9:tests/db-tunnel-test.py:generic-api-key:604

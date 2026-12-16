@@ -601,7 +601,7 @@ def elasticsearch_checks():
         return 0
     good = tls_server(ES_TLS, "server")
     wrong = tls_server(ES_TLS, "wrong")
-    key = "ZW5jb2RlZDprZXk="
+    key = "ZW5jb2RlZDprZXk="  # base64 of "encoded:key", a made-up test value  gitleaks:allow
     access = {"host": "127.0.0.1", "port": good.server_address[1], "serverName": ES_NAME,
               "caFile": str(ES_TLS / "ca.crt"), "apiKey": key}
     FakeElasticsearch.answers = {
