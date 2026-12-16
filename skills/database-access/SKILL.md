@@ -1,5 +1,5 @@
 ---
-description: Open a temporary tunnel from this computer to a PostgreSQL, MySQL or MS SQL Server database, or a Garage (S3) storage, in owl, use it, and close it again. Use when the user wants to connect to a database owl runs, query it, load data, read or upload files of an owl storage, or close that access.
+description: Open a temporary tunnel from this computer to a PostgreSQL, MySQL or MS SQL Server database, a Garage (S3) storage or a Redis, in owl, use it, and close it again. Use when the user wants to connect to a database owl runs, query it, load data, read or upload files of an owl storage, look at or change the keys of an owl Redis, or close that access.
 argument-hint: "[application or database]"
 ---
 
@@ -8,7 +8,8 @@ argument-hint: "[application or database]"
 owl can open a time-limited tunnel to a PostgreSQL, MySQL or MS SQL Server
 database and, where it can, a temporary account. A Garage service (owl's S3
 object storage) opens the same way: the tunnel leads to its S3 API, and a
-level gives a temporary access key (section 6). The tunnel listens on this
+level gives a temporary access key (section 6). A Redis service opens the same
+way too: a level gives a temporary Redis user (section 7). The tunnel listens on this
 computer. A super admin must have switched the feature on (Settings, Database
 access). The account that owns the token must be an admin of the application,
 or an admin of every application bound to a shared service.
@@ -107,8 +108,9 @@ settings), `environment` or `file`. Act on it:
 - `stateDirOk` is false: suggest `OWL_TUNNEL_STATE_DIR` set to a directory of
   the user's.
 - `clients`: the program for the engine (`psql` for PostgreSQL, `mysql` for
-  MySQL, `sqlcmd` for MS SQL Server, `aws` for Garage — optional there: the
-  plugin's own `owl_s3.py` needs only Python). A missing client does not stop the
+  MySQL, `sqlcmd` for MS SQL Server, `aws` for Garage and `redis-cli` for Redis
+  — both optional: the plugin's own `owl_s3.py` and `owl_redis.py` need only
+  Python). A missing client does not stop the
   tunnel: the user can point any program, a GUI included, at
   `127.0.0.1:<localPort>`. When you are to run queries yourself, offer:
 
@@ -118,6 +120,7 @@ settings), `environment` or `file`. Act on it:
 | `mysql` | `winget install --id Oracle.MySQL -e` | `brew install mysql-client` | `sudo apt install mysql-client` (or `mariadb-client`) |
 | `sqlcmd` | `winget install --id Microsoft.Sqlcmd -e` | `brew install sqlcmd` | the `go-sqlcmd` package from Microsoft's apt repository |
 | `aws` | `winget install --id Amazon.AWSCLI -e` | `brew install awscli` | `sudo apt install awscli` (Debian) or `sudo snap install aws-cli --classic` (Ubuntu) |
+| `redis-cli` | none official: use `owl_redis.py` | `brew install redis` | `sudo apt install redis-tools` |
 
 Package names change. When an install command fails, look the package up
 (`winget search`, `brew search`, `apt search`) rather than guessing another.
@@ -214,3 +217,36 @@ another bucket the key may use. Ask before `put` overwrites an object or
 level does not allow the action, or the access has ended.
 
 Close the access as in section 5 when the work is done.
+
+## 7. Redis
+
+A Redis target has `engine` `REDIS` and no `database`. Levels: `READ` reads
+keys, scans and subscribes; `WRITE` also sets, changes and deletes keys and
+publishes (no scripts, no `FLUSHDB`); `OWNER` every data command, scripts and
+`FLUSHDB` included. No level reaches the server's administration. Without a
+level the user logs in with a user of their own.
+
+The `open` answer has `user` (the Redis user, not secret), `connect` (sends
+`PING` with the plugin's own client) and `redisCli` (a wrapper that starts
+`redis-cli` as this access's user; `redisCliFound` says whether `redis-cli`
+is installed). On Windows also `connectPowerShell` and `redisCliPowerShell`.
+The password is in a file of the access only; never read it.
+
+The plugin's client is `owl_redis.py`, next to the tunnel script, called with
+the same Python and the access id. One Redis command per call, the reply as
+JSON:
+
+```bash
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_redis.py" <grantId> scan [--match <pattern>] [--type <type>] [--max N]
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_redis.py" <grantId> GET <key>
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_redis.py" <grantId> --db 1 HGETALL <key>
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_redis.py" <grantId> --raw GET <key> > value.bin
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_redis.py" <grantId> SET <key> - < value.bin
+```
+
+List keys with `scan`, never `KEYS` (it blocks a live server; READ and WRITE
+are refused it anyway). Ask before a command that changes or deletes keys:
+name the keys first. `SUBSCRIBE` and `MONITOR` wait for pushes and are
+refused here; use `redisCli` for them. `NOPERM` means the level does not allow
+the command. If Redis restarted while the access is open, owl creates the user
+again within a few minutes: a `WRONGPASS` right after a restart goes away.

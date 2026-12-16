@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.0
+
+- Redis through the same tunnel. An owl newer than 1.0.60 opens an access to a
+  Redis service it runs: the local port leads to Redis, and a level gives a
+  temporary Redis user (READ, WRITE, OWNER; never the server's
+  administration). `open` writes the user's password into the access's own
+  folder (`redis.json`, and a `redis-cli` wrapper used by `redisCli`) and never
+  prints it.
+- New `scripts/owl_redis.py`: a client with no dependencies (Python's standard
+  library, the Redis protocol) — one command per call with a JSON reply,
+  `--raw` and `-` for binary values, `--db N`, and `scan`.
+- `check` lists `redis-cli` among the clients; it is optional.
+
 ## 0.8.0
 
 - Garage (S3) storage through the same tunnel. An owl newer than 1.0.59 opens an
