@@ -49,6 +49,27 @@ SEALED = {
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
+def seal(credentials, grant_id=GRANT, token=TOKEN):
+    """owl's sealing (HKDF-SHA256 + AES-256-GCM, the grant id as AAD) for a test value, built from owl_seal's
+    own primitives so a seal can carry what the one fixed SEALED does not (no password)."""
+    salt = bytes(range(16))
+    nonce = bytes(range(16, 28))
+    key = owl_seal.hkdf(token.encode("utf-8"), salt)
+    words = owl_seal._expand(key)
+    plain = json.dumps(credentials).encode("utf-8")
+    counter = nonce + b"\x00\x00\x00\x02"
+    body = bytearray()
+    for offset in range(0, len(plain), 16):
+        stream = owl_seal._encrypt_block(counter, words)
+        body.extend(a ^ b for a, b in zip(plain[offset:offset + 16], stream))
+        counter = owl_seal._inc32(counter)
+    hash_key = int.from_bytes(owl_seal._encrypt_block(b"\x00" * 16, words), "big")
+    tag = bytes(a ^ b for a, b in zip(owl_seal._encrypt_block(nonce + b"\x00\x00\x00\x01", words),
+                                      owl_seal._ghash(hash_key, grant_id.encode("utf-8"), bytes(body))))
+    return {"v": 1, "salt": base64.b64encode(salt).decode(), "nonce": base64.b64encode(nonce).decode(),
+            "ciphertext": base64.b64encode(bytes(body) + tag).decode()}
+
+
 def check(name, ok, detail):
     print(("ok   " if ok else "FAIL ") + name)
     if not ok:
@@ -1111,6 +1132,53 @@ def main():
             ignored.returncode != 0 and b"not the web management" in ignored.stderr
             and any(path.endswith("/revoke") for path in owl.paths) and not state.exists(),
             "code %s err %r paths %r" % (ignored.returncode, ignored.stderr, owl.paths),
+        )
+
+        # a Redis and a RabbitMQ the project's own chart runs: the tunnel only, no user, the project's credentials
+        no_password = seal({"tunnelToken": TUNNEL, "rolePassword": None})
+        component_open = ('{"appInstanceId":"33333333-3333-4333-8333-333333333333",'
+                          '"chartComponentId":"c00000004","ttlMinutes":60,"reason":"look"}')
+        owl.create_body = {"grant": dict(created["grant"], engine="REDIS", roleName=None, level=None,
+                                         targetDatabase=None, chartComponentId="c00000004"),
+                           "credentials": no_password}
+        owl.paths.clear()
+        component_redis = run(["open"], env, component_open)
+        out, err = component_redis.stdout.decode(), component_redis.stderr.decode()
+        opened_component = json.loads(out) if component_redis.returncode == 0 and out else {}
+        failed += not check(
+            "a Redis of the project's chart opens the tunnel only: redis-cli asks, the note names the project's "
+            "credentials, no password file",
+            component_redis.returncode == 0 and "/api/database-access/chart-components" in owl.paths
+            and opened_component.get("connect") == "redis-cli -h 127.0.0.1 -p %s --askpass"
+            % opened_component.get("localPort")
+            and "the project's own credentials" in opened_component.get("note", "")
+            and "as this access's user" not in opened_component.get("note", "")
+            and not (state / "redis.json").exists() and TUNNEL not in out + err,
+            "code %s stdout %r stderr %r paths %r" % (component_redis.returncode, out, err, owl.paths),
+        )
+        run(["close", GRANT], env)
+        owl.create_body = {"grant": dict(created["grant"], engine="RABBITMQ", roleName=None, level=None,
+                                         targetDatabase=None, endpoint="SERVICE", chartComponentId="c00000005"),
+                           "credentials": no_password}
+        component_rabbit = run(["open"], env, component_open.replace("c00000004", "c00000005"))
+        out, err = component_rabbit.stdout.decode(), component_rabbit.stderr.decode()
+        opened_component = json.loads(out) if component_rabbit.returncode == 0 and out else {}
+        note = opened_component.get("note", "")
+        failed += not check(
+            "a RabbitMQ of the project's chart opens its AMQP port only: no client of ours, no URL file, the "
+            "project's credentials",
+            component_rabbit.returncode == 0 and opened_component.get("endpoint") == "SERVICE"
+            and opened_component.get("client") is None and opened_component.get("clientFound") is False
+            and opened_component.get("amqpUrl") == "amqp://<user>@127.0.0.1:%s/%%2F" % opened_component.get("localPort")
+            and "amqpUrlFile" not in opened_component and "the project's own credentials" in note
+            and "amqpUrlFile" not in note and not (state / "rabbitmq.json").exists(),
+            "code %s stdout %r stderr %r" % (component_rabbit.returncode, out, err),
+        )
+        closed_component = run(["close", GRANT], env)
+        failed += not check(
+            "closing the component's access removes its folder",
+            closed_component.returncode == 0 and not state.exists(),
+            "code %s err %r" % (closed_component.returncode, closed_component.stderr),
         )
 
         # an Elasticsearch access: owl's tls answer becomes the access's CA file and name

@@ -157,7 +157,11 @@ In PowerShell, pipe the JSON in instead: `'{"targetType":…}' | <tunnel> open`.
 tunnel only. A RabbitMQ also takes `"endpoint":"MANAGEMENT"` (section 8). `reason` is required. `ttlMinutes` is at least 5. Omit it for
 owl's default.
 
-A component of the project's own chart has no level:
+A component of the project's own chart (a PostgreSQL, MySQL, MS SQL Server,
+Redis or RabbitMQ it runs; `targets` lists them with `chartComponentId`) has no
+level. owl creates no account there: the user logs in with the project's own
+credentials, and the answer's `note` says so. A RabbitMQ component opens its
+recorded port only (AMQP), never the web management:
 
 ```json
 {"appInstanceId":"<uuid>","chartComponentId":"<uuid>","ttlMinutes":60,"reason":"<why>"}

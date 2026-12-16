@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.12.0
+
+- A Redis or a RabbitMQ that the project's own chart runs opens like the
+  chart's PostgreSQL: the tunnel only, to the port owl recorded for it (a
+  RabbitMQ's AMQP port; its web management only for a RabbitMQ owl runs), with
+  no user from owl. Needs an owl newer than the one that added Elasticsearch.
+- Every access without an account now says so in its `note`, and whose
+  credentials log in: the project's own for a component of its chart. A Redis
+  access without a user no longer points at `owl_redis.py` or a user of the
+  access, and an AMQP access without a user no longer names a URL file it does
+  not write; its `client` is null (`owl_rabbitmq.py` speaks only the web
+  management).
+
 ## 0.11.0
 
 - Elasticsearch through the same tunnel. An owl that answers an access with

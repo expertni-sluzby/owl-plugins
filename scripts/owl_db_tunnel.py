@@ -1267,14 +1267,20 @@ def open_access():
         # with a user, connect is owl_redis.py (Python only); without one, it is redis-cli --askpass
         record["clientFound"] = True if opened["rolePassword"] else record["redisCliFound"]
     if engine == "RABBITMQ":
-        # owl_rabbitmq.py needs only Python; without a user there is nothing of ours to run
+        # owl_rabbitmq.py needs only Python; without a user there is nothing of ours to run, and on the
+        # AMQP port it would have nothing to speak to (it is a client of the web management)
         record["clientFound"] = bool(opened["rolePassword"])
+        if not opened["rolePassword"] and endpoint_kind != "MANAGEMENT":
+            record["client"] = None
     if engine == "ELASTICSEARCH":
         # owl_es.py needs only Python; it runs only with a key and an authority to check the cluster with
         record["clientFound"] = secret is not None
         record["curlFound"] = bool(shutil.which("curl"))
     write_private(directory / "state.json", json.dumps(record) + "\n", 0o600)
     public = dict(record)
+    # no account from owl: whose credentials log in — a component of the project's own chart has the project's
+    own = ("the project's own credentials (the user and password its chart gives the application)"
+           if isinstance(grant.get("chartComponentId"), str) else "credentials you already have")
     if engine == "GARAGE":
         public["note"] = (
             "The secret key is not in this output. connect lists the bucket with owl_s3.py (ls, get, put, rm, "
@@ -1291,9 +1297,17 @@ def open_access():
             % (record.get("serverName"), port))
     elif engine == "ELASTICSEARCH":
         public["note"] = (
-            "owl created no API key. Log in with credentials you already have%s. When finished, close this access."
-            % (" — caFile is the cluster's authority, serverName the name its certificate carries"
+            "owl created no API key. Log in with %s%s. When finished, close this access."
+            % (own, " — caFile is the cluster's authority, serverName the name its certificate carries"
                if record.get("caFile") else ""))
+    elif engine == "RABBITMQ" and not opened["rolePassword"]:
+        if endpoint_kind == "MANAGEMENT":
+            how = "web is the management in a browser; log in with %s. " % own
+        else:
+            how = ("Log in with %s: put the user and the password into the URL (amqp://user:password@127.0.0.1:%d/%%2F) "
+                   "where your AMQP client reads it, or give them separately. owl_rabbitmq.py speaks only the web "
+                   "management, which this access does not lead to. " % (own, port))
+        public["note"] = "owl created no user. " + how + "When finished, close this access."
     elif engine == "RABBITMQ" and endpoint_kind == "MANAGEMENT":
         public["note"] = (
             "The password is not in this output. web is the management in a browser (log in as user; the "
@@ -1306,12 +1320,22 @@ def open_access():
             "file amqpUrlFile (readable only by you; give it to the client, do not print it). connect checks "
             "that the broker answers. Queues and messages need an access with \"endpoint\":\"MANAGEMENT\". "
             "When finished, close this access.")
+    elif engine == "REDIS" and not opened["rolePassword"]:
+        public["note"] = (
+            "owl created no user. connect is redis-cli, which asks for the password: log in with %s (add "
+            "--user <name> for a named user; leave --askpass out for a Redis without a password). Redis has "
+            "numbered databases: SELECT <number> after login. When finished, close this access." % own)
     elif engine == "REDIS":
         public["note"] = (
             "The password is not in this output. connect sends PING with owl_redis.py, which sends any one "
             "Redis command (owl_redis.py <access-id> GET <key>) and walks the keys with scan; redisCli starts "
             "redis-cli as this access's user. Redis has numbered databases: --db N selects one. When finished, "
             "close this access.")
+    elif not opened["rolePassword"]:
+        public["note"] = (
+            "owl created no account. Log in with %s. Run connect as printed%s, or point any client at "
+            "127.0.0.1:%d. When finished, close this access."
+            % (own, " (connectPowerShell in PowerShell)" if WINDOWS else "", port))
     else:
         public["note"] = (
             "The password is not in this output. Run connect as printed%s, or point any "
