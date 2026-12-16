@@ -1140,6 +1140,20 @@ def main():
             closed_es.returncode == 0 and not state.exists(),
             "code %s err %r" % (closed_es.returncode, closed_es.stderr),
         )
+
+        # owl answers a key without TLS details (its Kubernetes integration off): nothing could check the cluster
+        owl.create_body = {"grant": es_grant, "credentials": SEALED, "tls": {"serverName": ES_NAME,
+                                                                             "caCertificate": None}}
+        owl.paths.clear()
+        unchecked = run(["open"], env, '{"targetType":"INFRA_SERVICE","targetId":"%s","level":"READ",'
+                                       '"reason":"look"}' % GRANT)
+        failed += not check(
+            "a key without an authority to check the cluster with is never kept: the access is closed again",
+            unchecked.returncode != 0 and b"cannot be checked" in unchecked.stderr
+            and any(path.endswith("/revoke") for path in owl.paths) and not state.exists()
+            and PASSWORD.encode() not in unchecked.stdout + unchecked.stderr,
+            "code %s err %r paths %r" % (unchecked.returncode, unchecked.stderr, owl.paths),
+        )
     finally:
         owl.shutdown()
         shutil.rmtree(str(work), ignore_errors=True)

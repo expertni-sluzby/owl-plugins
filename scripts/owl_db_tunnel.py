@@ -1176,6 +1176,11 @@ def open_access():
         # an owl without the choice ignores the field and opens the service's own port
         abort("this owl opened the service's own port, not the web management (it is older, or the target "
               "has no web management). Open without \"endpoint\" for the service's port.")
+    if engine == "ELASTICSEARCH" and opened["rolePassword"] and not (
+            server_name_of(parsed.get("tls")) and ca_of(parsed.get("tls"))):
+        # a key nothing here could use safely: without the authority and the name no client can check the cluster
+        abort("owl gave no certificate authority or name for this Elasticsearch, so its certificate cannot be "
+              "checked here and the API key is not kept (owl's Kubernetes integration may be off).")
     directory = root / grant_id
     try:
         directory.mkdir(mode=0o700)
@@ -1278,10 +1283,6 @@ def open_access():
             "names %s, not 127.0.0.1: a client trusts caFile, connects to 127.0.0.1:%d and checks the "
             "certificate against that name. Never turn the check off. When finished, close this access."
             % (record.get("serverName"), port))
-    elif engine == "ELASTICSEARCH" and opened["rolePassword"]:
-        public["note"] = (
-            "owl gave no certificate authority for this cluster, so nothing here can check its certificate and "
-            "the API key was not kept. Close this access and ask an admin to check owl's Kubernetes integration.")
     elif engine == "ELASTICSEARCH":
         public["note"] = (
             "owl created no API key. Log in with credentials you already have%s. When finished, close this access."
