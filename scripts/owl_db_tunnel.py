@@ -46,6 +46,10 @@ INFRA_SERVICE): the local port leads to its S3 API, and a level gives a
 temporary access key. owl_s3.py, next to this script, reads and writes its
 files through the access (ls, get, put, rm, head, buckets).
 
+A Redis service opens the same way: the local port leads to Redis, and a level
+gives a temporary Redis user. owl_redis.py, next to this script, sends it
+commands through the access (one command per call, or scan).
+
 A token limited to selected applications cannot call these paths: owl's
 address does not name the application.
 """
@@ -76,10 +80,12 @@ import owl_seal  # noqa: E402
 
 MIN_PYTHON = (3, 8)
 WINDOWS = sys.platform.startswith("win")
-DEFAULT_PORTS = {"POSTGRES": 15432, "MYSQL": 13306, "MSSQL": 11433, "GARAGE": 13900}
+DEFAULT_PORTS = {"POSTGRES": 15432, "MYSQL": 13306, "MSSQL": 11433, "GARAGE": 13900, "REDIS": 16379}
 # GARAGE: the AWS CLI is optional — owl_s3.py, next to this script, needs nothing but Python.
-CLIENTS = {"POSTGRES": "psql", "MYSQL": "mysql", "MSSQL": "sqlcmd", "GARAGE": "aws"}
+# REDIS: redis-cli is optional too — owl_redis.py needs nothing but Python.
+CLIENTS = {"POSTGRES": "psql", "MYSQL": "mysql", "MSSQL": "sqlcmd", "GARAGE": "aws", "REDIS": "redis-cli"}
 S3_SCRIPT = Path(__file__).resolve().parent / "owl_s3.py"
+REDIS_SCRIPT = Path(__file__).resolve().parent / "owl_redis.py"
 # The S3 region of owl's Garage chart (garage.toml s3_region); SigV4 signs with it.
 GARAGE_REGION = "garage"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -89,6 +95,7 @@ MAX_FRAME_BYTES = 16 * 1024 * 1024
 HEARTBEAT_SECONDS = 2
 IDLE_PING_SECONDS = 25
 READY_WAIT_SECONDS = 20
+CLOSE_WAIT_SECONDS = 5.0
 
 
 def fail(message, code=1):
@@ -882,12 +889,42 @@ def storage_commands(directory, port, bucket, key_id, secret_key):
     return commands, secret
 
 
+def redis_commands(directory, port, user, password):
+    """Redis: the built-in client owl_redis.py, and redis-cli through a wrapper holding this access's password."""
+    if not password:
+        line = "redis-cli -h 127.0.0.1 -p %d --askpass" % port
+        return {"connect": line, "redisCli": line}, None
+    secret = directory / "redis.json"
+    write_private(secret, json.dumps({"host": "127.0.0.1", "port": port, "user": user,
+                                      "password": password}) + "\n", 0o600)
+    grant_id = directory.name
+    sh_python, ps_python = python_command()
+    commands = {"connect": "%s -I %s %s PING" % (sh_python, shell_quote(str(REDIS_SCRIPT)), grant_id)}
+    if WINDOWS:
+        wrapper = directory / "redis-cli.cmd"
+        script = '@echo off\r\nset "REDISCLI_AUTH=%s"\r\nredis-cli -h 127.0.0.1 -p %d --user "%s" --no-auth-warning %%*\r\n' % (
+            password.replace("%", "%%"), port, user)
+        write_private(wrapper, script, 0o700)
+        commands["redisCli"] = shell_quote(str(wrapper))
+        commands["connectPowerShell"] = "%s -I %s %s PING" % (ps_python, ps_quote(str(REDIS_SCRIPT)), grant_id)
+        commands["redisCliPowerShell"] = "& " + ps_quote(str(wrapper))
+    else:
+        wrapper = directory / "redis-cli.sh"
+        script = ("#!/bin/sh\nexport REDISCLI_AUTH=%s\nexec redis-cli -h 127.0.0.1 -p %d --user %s "
+                  "--no-auth-warning \"$@\"\n" % (shell_quote(password), port, shell_quote(user)))
+        write_private(wrapper, script, 0o700)
+        commands["redisCli"] = shell_quote(str(wrapper))
+    return commands, secret
+
+
 def connect_commands(directory, engine, port, database, user, password):
     """({"connect": sh, "connectPowerShell": ps or absent}, secret file or None)."""
     if password and (not user or "\n" in password or "\r" in password):
         fail("owl's sealed password cannot be stored for the client")
     if engine == "GARAGE":
         return storage_commands(directory, port, database, user, password)
+    if engine == "REDIS":
+        return redis_commands(directory, port, user, password)
     if not password:
         account = user or "<your-database-user>"
         name = database or "<database>"
@@ -952,18 +989,23 @@ def tunnel_url(base, path):
     return scheme + (path if path.startswith("/") else "/" + path)
 
 
-def remove_local(directory):
-    if not directory.is_dir():
-        return
-    for child in directory.iterdir():
+def remove_local(directory, wait=0.0):
+    """Remove the access's folder. Windows keeps a file a process still holds (the bridge's log until
+    the bridge has ended), so a caller that just stopped the bridge waits up to `wait` seconds."""
+    deadline = time.monotonic() + wait
+    while directory.is_dir():
+        for child in directory.iterdir():
+            try:
+                child.unlink()
+            except OSError:
+                pass
         try:
-            child.unlink()
+            directory.rmdir()
         except OSError:
             pass
-    try:
-        directory.rmdir()
-    except OSError:
-        pass
+        if not directory.is_dir() or time.monotonic() >= deadline:
+            return
+        time.sleep(0.1)
 
 
 def open_access():
@@ -1088,6 +1130,10 @@ def open_access():
         record["region"] = GARAGE_REGION
         record["clientFound"] = True
         record["awsFound"] = bool(shutil.which("aws"))
+    if engine == "REDIS":
+        record["redisCliFound"] = bool(shutil.which("redis-cli"))
+        # with a user, connect is owl_redis.py (Python only); without one, it is redis-cli --askpass
+        record["clientFound"] = True if opened["rolePassword"] else record["redisCliFound"]
     write_private(directory / "state.json", json.dumps(record) + "\n", 0o600)
     public = dict(record)
     if engine == "GARAGE":
@@ -1096,6 +1142,12 @@ def open_access():
             "head, buckets — see its --help); awsCli uses the AWS CLI with this access's own files. Any S3 "
             "client works at %s with path-style addressing and region %s. When finished, close this access."
             % (public["endpoint"], GARAGE_REGION))
+    elif engine == "REDIS":
+        public["note"] = (
+            "The password is not in this output. connect sends PING with owl_redis.py, which sends any one "
+            "Redis command (owl_redis.py <access-id> GET <key>) and walks the keys with scan; redisCli starts "
+            "redis-cli as this access's user. Redis has numbered databases: --db N selects one. When finished, "
+            "close this access.")
     else:
         public["note"] = (
             "The password is not in this output. Run connect as printed%s, or point any "
@@ -1156,7 +1208,8 @@ def close_access(args):
     url, token, opener = session()
     status, parsed = revoke(opener, url, token, grant_id)
     stopped = stop_bridge(directory, record)
-    remove_local(directory)
+    # the bridge touches "exited" before its process ends and lets go of its log
+    remove_local(directory, wait=CLOSE_WAIT_SECONDS)
     if status not in (200, 204):
         fail(owl_message(status, parsed) + (". The local bridge was stopped." if stopped else "."))
     emit({"grantId": grant_id, "closed": True, "bridgeStopped": stopped})
@@ -1173,7 +1226,7 @@ def show_status():
             continue
         row = {key: record.get(key) for key in (
             "grantId", "localPort", "engine", "targetLabel", "expiresAt", "user", "bucket", "connect",
-            "connectPowerShell", "awsCli", "awsCliPowerShell")
+            "connectPowerShell", "awsCli", "awsCliPowerShell", "redisCli", "redisCliPowerShell")
             if key in record}
         row["bridgeRunning"] = bridge_alive(child)
         rows.append(row)

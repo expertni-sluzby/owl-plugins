@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import owl_seal  # noqa: E402
 import owl_db_tunnel  # noqa: E402
 import owl_s3  # noqa: E402
+import owl_redis  # noqa: E402
 
 SCRIPT = ROOT / "scripts" / "owl_db_tunnel.py"
 TOKEN = "owl_pat_test-vector"
@@ -269,11 +270,129 @@ def unit_checks():
             and "addressing_style = path" in (storage / "aws-config").read_text(),
             "%r" % s3,
         )
+        cache = work / "33333333-3333-4333-8333-333333333333"
+        cache.mkdir()
+        rc, rc_secret = owl_db_tunnel.connect_commands(cache, "REDIS", 16379, None, "owl-redis-a-0a1b2c3d", 'r%e"d')
+        wrapper = (cache / "redis-cli.cmd").read_bytes().decode("utf-8")
+        failed += not check(
+            "on Windows a Redis access gets the built-in client and a redis-cli wrapper in both shells, no password",
+            rc_secret.name == "redis.json" and json.loads(rc_secret.read_text())["password"] == 'r%e"d'
+            and "owl_redis.py" in rc["connectPowerShell"] and rc["connectPowerShell"].startswith("& '")
+            and cache.name in rc["connect"] and rc["redisCliPowerShell"].startswith("& '")
+            and 'set "REDISCLI_AUTH=r%%e"d"' in wrapper and "--user \"owl-redis-a-0a1b2c3d\"" in wrapper
+            and "-p 16379" in wrapper and "\r\n" in wrapper
+            and all('r%e"d' not in value for value in rc.values()),
+            "%r %r" % (rc, wrapper),
+        )
     finally:
         owl_db_tunnel.WINDOWS = sys.platform.startswith("win")
         os.environ.clear()
         os.environ.update(saved)
         shutil.rmtree(str(work), ignore_errors=True)
+    return failed
+
+
+class FakeRedis(threading.Thread):
+    """A loopback stand-in of Redis: answers each RESP command from a script."""
+
+    def __init__(self, answer):
+        super().__init__(daemon=True)
+        self.server = socket.socket()
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(4)
+        self.port = self.server.getsockname()[1]
+        self.answer = answer
+        self.received = []
+
+    def run(self):
+        while True:
+            try:
+                sock, _ = self.server.accept()
+            except OSError:
+                return
+            with sock:
+                reader = sock.makefile("rb")
+                while True:
+                    header = reader.readline()
+                    if not header:
+                        break
+                    parts = []
+                    for _ in range(int(header[1:])):
+                        length = int(reader.readline()[1:])
+                        parts.append(reader.read(length + 2)[:-2])
+                    self.received.append(parts)
+                    sock.sendall(self.answer(parts))
+
+    def stop(self):
+        self.server.close()
+
+
+def redis_checks():
+    """owl_redis.py's RESP client against a loopback stand-in of Redis."""
+    failed = 0
+
+    def answer(parts):
+        command = parts[0].upper()
+        if command == b"AUTH":
+            return b"+OK\r\n" if parts[2] == b"pw" else b"-WRONGPASS invalid username-password pair\r\n"
+        if command == b"SELECT":
+            return b"+OK\r\n"
+        if command == b"SCAN":
+            if parts[1] == b"0":
+                return b"*2\r\n$1\r\n7\r\n*2\r\n$1\r\na\r\n$1\r\nb\r\n"
+            return b"*2\r\n$1\r\n0\r\n*1\r\n$1\r\nc\r\n"
+        if command == b"GET":
+            return b"$3\r\n\xff\x00z\r\n"
+        if command == b"SET":
+            return b"+OK\r\n"
+        return b"-NOPERM User owl-redis-a has no permissions to run the 'flushall' command\r\n"
+
+    fake = FakeRedis(answer)
+    fake.start()
+    access = {"host": "127.0.0.1", "port": fake.port, "user": "owl-redis-a-0a1b2c3d", "password": "pw"}
+    try:
+        connection = owl_redis.connect(access, 2)
+        value = connection.call("GET", "k")
+        stored = connection.call("SET", "k", b"\x00bin")
+        try:
+            connection.call("FLUSHALL")
+            refused = None
+        except owl_redis.RedisError as error:
+            refused = str(error)
+        import contextlib
+        import io
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            owl_redis.cmd_scan(connection, ["--match", "*", "--max", "10"])
+        connection.close()
+        scanned = json.loads(printed.getvalue())
+        failed += not check(
+            "the Redis client logs in as the access's user, selects the database and reads every reply kind",
+            fake.received[0] == [b"AUTH", b"owl-redis-a-0a1b2c3d", b"pw"] and fake.received[1] == [b"SELECT", b"2"]
+            and owl_redis.to_json(value) == {"base64": base64.b64encode(b"\xff\x00z").decode()}
+            and stored == b"OK" and [b"SET", b"k", b"\x00bin"] in fake.received
+            and refused is not None and refused.startswith("NOPERM")
+            and scanned == {"keys": ["a", "b", "c"], "count": 3, "complete": True},
+            "%r %r %r %r" % (fake.received, value, refused, printed.getvalue()),
+        )
+        try:
+            owl_redis.connect(dict(access, password="wrong"), None)
+            login = None
+        except owl_redis.RedisError as error:
+            login = str(error)
+        failed += not check(
+            "a refused login is an error, and the password is in no command but AUTH",
+            login is not None and login.startswith("WRONGPASS")
+            and all(b"pw" not in part for parts in fake.received if parts[0] != b"AUTH" for part in parts),
+            "%r" % login,
+        )
+        failed += not check(
+            "the encoding is RESP arrays of bulk strings",
+            owl_redis.encode(["GET", b"k\x00"]) == b"*2\r\n$3\r\nGET\r\n$2\r\nk\x00\r\n",
+            "%r" % owl_redis.encode(["GET", b"k\x00"]),
+        )
+    finally:
+        fake.stop()
     return failed
 
 
@@ -340,6 +459,7 @@ def hook_checks(work, env, url):
 
 def main():
     failed = unit_checks()
+    failed += redis_checks()
     windows = sys.platform.startswith("win")
     work = Path(tempfile.mkdtemp(prefix="owl-db-tunnel-test-"))
     home = work / "home"
@@ -439,7 +559,7 @@ def main():
         failed += not check(
             "check reports Python, the settings source and the clients without the token",
             report.get("pythonOk") is True and report.get("credentials") == "file" and report.get("ready") is True
-            and set(report.get("clients", {})) == {"psql", "mysql", "sqlcmd", "aws"} and TOKEN not in checked.stdout.decode(),
+            and set(report.get("clients", {})) == {"psql", "mysql", "sqlcmd", "aws", "redis-cli"} and TOKEN not in checked.stdout.decode(),
             "code %s out %r err %r" % (checked.returncode, checked.stdout, checked.stderr),
         )
 
@@ -601,6 +721,50 @@ def main():
             "closing the Garage access removes its key files",
             closed_storage.returncode == 0 and not state.exists(),
             "code %s err %r" % (closed_storage.returncode, closed_storage.stderr),
+        )
+
+        # a Redis access: the user's password goes into files of this access only
+        redis_grant = dict(created["grant"], engine="REDIS", roleName="owl-redis-reader-0a1b2c3d",
+                           targetDatabase=None, targetLabel="cache")
+        owl.create_body = {"grant": redis_grant, "credentials": SEALED}
+        owl.paths.clear()
+        redis_run = run(["open"], env, '{"targetType":"INFRA_SERVICE","targetId":"%s","level":"READ",'
+                                       '"reason":"look"}' % GRANT)
+        out, err = redis_run.stdout.decode(), redis_run.stderr.decode()
+        opened_redis = json.loads(out) if redis_run.returncode == 0 and out else {}
+        redis_file = state / "redis.json"
+        redis_access = json.loads(redis_file.read_text()) if redis_file.is_file() else {}
+        wrapper = state / ("redis-cli.cmd" if windows else "redis-cli.sh")
+        failed += not check(
+            "a Redis access prints the commands and keeps the password in its own files",
+            redis_run.returncode == 0 and opened_redis.get("engine") == "REDIS"
+            and bool(opened_redis.get("localPort"))
+            and "owl_redis.py" in opened_redis.get("connect", "") and opened_redis.get("redisCli")
+            and opened_redis.get("clientFound") is True
+            and PASSWORD not in out + err and TUNNEL not in out + err and TOKEN not in out + err
+            and redis_access.get("password") == PASSWORD and redis_access.get("user") == "owl-redis-reader-0a1b2c3d"
+            and redis_access.get("port") == opened_redis.get("localPort") and wrapper.is_file()
+            and (windows or stat.S_IMODE(redis_file.stat().st_mode) == 0o600)
+            and (windows or stat.S_IMODE(wrapper.stat().st_mode) == 0o700),
+            "code %s stdout %r stderr %r" % (redis_run.returncode, out, err),
+        )
+        missing_redis = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "owl_redis.py"),
+                                        "22222222-2222-4222-8222-222222222222", "PING"],
+                                       capture_output=True, env=env, timeout=60)
+        pushed = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "owl_redis.py"), GRANT, "SUBSCRIBE",
+                                 "c"], capture_output=True, env=env, timeout=60)
+        failed += not check(
+            "the Redis client refuses an access this computer has not opened, and a command that waits for pushes",
+            missing_redis.returncode == 1 and b"no open Redis access" in missing_redis.stderr
+            and pushed.returncode == 1 and b"redis-cli" in pushed.stderr,
+            "code %s err %r / %s %r" % (missing_redis.returncode, missing_redis.stderr, pushed.returncode,
+                                       pushed.stderr),
+        )
+        closed_redis = run(["close", GRANT], env)
+        failed += not check(
+            "closing the Redis access removes its password files",
+            closed_redis.returncode == 0 and not state.exists(),
+            "code %s err %r" % (closed_redis.returncode, closed_redis.stderr),
         )
     finally:
         owl.shutdown()
