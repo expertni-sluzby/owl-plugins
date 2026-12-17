@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.12.0
+
+- A Redis or a RabbitMQ that the project's own chart runs opens like the
+  chart's PostgreSQL: the tunnel only, to the port owl recorded for it (a
+  RabbitMQ's AMQP port; its web management only for a RabbitMQ owl runs), with
+  no user from owl. Needs an owl newer than the one that added Elasticsearch.
+- Every access without an account now says so in its `note`, and whose
+  credentials log in: the project's own for a component of its chart. A Redis
+  access without a user no longer points at `owl_redis.py` or a user of the
+  access, and an AMQP access without a user no longer names a URL file it does
+  not write; its `client` is null (`owl_rabbitmq.py` speaks only the web
+  management).
+
+## 0.11.0
+
+- Elasticsearch through the same tunnel. An owl that answers an access with
+  its TLS details (`tls`, newer than the one that added RabbitMQ) opens an
+  access to an Elasticsearch service it runs: the local port 19200 leads to its
+  HTTPS API, and a level gives a temporary API key (READ, WRITE, OWNER; never
+  users, keys or cluster settings) that expires with the access. `open` writes
+  the cluster's certificate authority (`ca.pem`), the key (`es.json`) and a curl
+  config (`curl.cfg`) into the access's own folder and never prints the key.
+- New `scripts/owl_es.py`: an HTTPS client with no dependencies that connects to
+  127.0.0.1 and checks the cluster's certificate against owl's authority and the
+  certificate's own name — `ping`, `indices`, `mapping`, `search`, `count`,
+  `get`, `bulk`, `api`.
+
+## 0.10.0
+
+- RabbitMQ through the same tunnel. An owl that knows the access endpoint
+  (`endpoint` in the request, newer than the one that added Redis) opens an
+  access to a RabbitMQ service it runs: to its AMQP port (local 15673), or with
+  `"endpoint":"MANAGEMENT"` to its web management (local 16672); a level gives
+  a temporary RabbitMQ user (READ sees queues but no message, WRITE, OWNER;
+  never users or policies). `open` writes the password into the access's own
+  folder (`rabbitmq.json`, and for AMQP `amqp-url`, the full URL for your
+  client) and never prints it.
+- New `scripts/owl_rabbitmq.py`: a client of the management HTTP API with no
+  dependencies — `queues`, `exchanges`, `bindings`, `vhosts`, `peek` (messages
+  put back), `publish`, `purge`, `api`, and `ping` on either endpoint.
+
 ## 0.9.0
 
 - Redis through the same tunnel. An owl newer than 1.0.60 opens an access to a

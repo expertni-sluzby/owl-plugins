@@ -50,6 +50,19 @@ A Redis service opens the same way: the local port leads to Redis, and a level
 gives a temporary Redis user. owl_redis.py, next to this script, sends it
 commands through the access (one command per call, or scan).
 
+A RabbitMQ service opens the same way, to its AMQP port or, with
+"endpoint":"MANAGEMENT" in the request, to its web management and HTTP API;
+a level gives a temporary RabbitMQ user. owl_rabbitmq.py, next to this
+script, lists queues, peeks, publishes and purges through the management
+endpoint; on the AMQP port the user's own client connects with the URL in the
+access's amqp-url file.
+
+An Elasticsearch service opens the same way: the local port leads to its
+HTTPS API, and a level gives a temporary API key. owl's answer names the
+cluster certificate's authority and name; open writes the authority to the
+access's ca.pem, and owl_es.py, next to this script, searches, reads and loads
+documents through the access, checking the certificate against both.
+
 A token limited to selected applications cannot call these paths: owl's
 address does not name the application.
 """
@@ -80,12 +93,20 @@ import owl_seal  # noqa: E402
 
 MIN_PYTHON = (3, 8)
 WINDOWS = sys.platform.startswith("win")
-DEFAULT_PORTS = {"POSTGRES": 15432, "MYSQL": 13306, "MSSQL": 11433, "GARAGE": 13900, "REDIS": 16379}
+DEFAULT_PORTS = {"POSTGRES": 15432, "MYSQL": 13306, "MSSQL": 11433, "GARAGE": 13900, "REDIS": 16379,
+                 # AMQP: its own 5672 and the management's 15672 may both be held by a local RabbitMQ
+                 "RABBITMQ": 15673,
+                 # HTTPS; never 9200, which a local Elasticsearch may hold
+                 "ELASTICSEARCH": 19200}
+# RabbitMQ's web management and HTTP API, the access's other endpoint (never its own 15672).
+MANAGEMENT_PORT = 16672
 # GARAGE: the AWS CLI is optional — owl_s3.py, next to this script, needs nothing but Python.
 # REDIS: redis-cli is optional too — owl_redis.py needs nothing but Python.
 CLIENTS = {"POSTGRES": "psql", "MYSQL": "mysql", "MSSQL": "sqlcmd", "GARAGE": "aws", "REDIS": "redis-cli"}
 S3_SCRIPT = Path(__file__).resolve().parent / "owl_s3.py"
 REDIS_SCRIPT = Path(__file__).resolve().parent / "owl_redis.py"
+RABBITMQ_SCRIPT = Path(__file__).resolve().parent / "owl_rabbitmq.py"
+ES_SCRIPT = Path(__file__).resolve().parent / "owl_es.py"
 # The S3 region of owl's Garage chart (garage.toml s3_region); SigV4 signs with it.
 GARAGE_REGION = "garage"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -917,14 +938,110 @@ def redis_commands(directory, port, user, password):
     return commands, secret
 
 
-def connect_commands(directory, engine, port, database, user, password):
+def rabbitmq_commands(directory, port, user, password, endpoint):
+    """RabbitMQ: owl_rabbitmq.py on either endpoint; the browser address, or an AMQP URL file for the user's client."""
+    management = endpoint == "MANAGEMENT"
+    commands = {}
+    if management:
+        commands["web"] = "http://127.0.0.1:%d/" % port
+    else:
+        commands["amqpUrl"] = "amqp://%s@127.0.0.1:%d/%%2F" % (user or "<user>", port)
+    if not password:
+        commands["connect"] = commands.get("web") or commands["amqpUrl"]
+        return commands, None
+    secret = directory / "rabbitmq.json"
+    write_private(secret, json.dumps({"host": "127.0.0.1", "port": port, "user": user, "password": password,
+                                      "endpoint": "MANAGEMENT" if management else "SERVICE"}) + "\n", 0o600)
+    grant_id = directory.name
+    sh_python, ps_python = python_command()
+    commands["connect"] = "%s -I %s %s ping" % (sh_python, shell_quote(str(RABBITMQ_SCRIPT)), grant_id)
+    if WINDOWS:
+        commands["connectPowerShell"] = "%s -I %s %s ping" % (ps_python, ps_quote(str(RABBITMQ_SCRIPT)), grant_id)
+    if not management:
+        # the full URL, password included, for the user's own AMQP client — in a file, never printed
+        url_file = directory / "amqp-url"
+        write_private(url_file, "amqp://%s:%s@127.0.0.1:%d/%%2F\n" % (
+            urllib.parse.quote(user, safe=""), urllib.parse.quote(password, safe=""), port), 0o600)
+        commands["amqpUrlFile"] = str(url_file)
+    return commands, secret
+
+
+def server_name_of(tls):
+    """The certificate's name from owl's tls answer, when it is a plain DNS name; else None."""
+    name = tls.get("serverName") if isinstance(tls, dict) else None
+    if not isinstance(name, str) or not 0 < len(name) <= 253:
+        return None
+    labels = name.split(".")
+    for label in labels:
+        if not 0 < len(label) <= 63 or label[0] == "-" or label[-1] == "-" \
+                or not all(ch.isascii() and (ch.isalnum() or ch == "-") for ch in label):
+            return None
+    return name.lower()
+
+
+def ca_of(tls):
+    """The authority's PEM from owl's tls answer, when it is one; else None."""
+    pem = tls.get("caCertificate") if isinstance(tls, dict) else None
+    if not isinstance(pem, str) or "-----BEGIN CERTIFICATE-----" not in pem or len(pem) > 256 * 1024:
+        return None
+    return pem if pem.endswith("\n") else pem + "\n"
+
+
+def elasticsearch_commands(directory, port, user, password, tls):
+    """Elasticsearch: owl_es.py, and curl with a config file of this access (the key, the authority, the name)."""
+    server_name = server_name_of(tls)
+    ca = ca_of(tls)
+    ca_file = None
+    if ca:
+        ca_file = directory / "ca.pem"
+        write_private(ca_file, ca, 0o600)
+    checked = bool(server_name and ca_file)
+    base = "https://%s:%d/" % (server_name, port) if checked else "https://127.0.0.1:%d/" % port
+    commands = {"url": base}
+    if checked:
+        commands["serverName"] = server_name
+        commands["caFile"] = str(ca_file)
+    if not password:
+        check = ("--cacert %s --resolve %s:%d:127.0.0.1 " % (shell_quote(str(ca_file)), server_name, port)
+                 if checked else "")
+        commands["connect"] = "curl %s-u <your-user> %s" % (check, base)
+        return commands, None
+    if not checked:
+        # no authority or no name from owl: nothing here could check the cluster, so no key is written
+        commands["connect"] = "curl -u <your-user> %s" % base
+        commands["unchecked"] = True
+        return commands, None
+    secret = directory / "es.json"
+    write_private(secret, json.dumps({"host": "127.0.0.1", "port": port, "serverName": server_name,
+                                      "caFile": str(ca_file), "keyName": user, "apiKey": password}) + "\n", 0o600)
+    # curl reads the key from this file (-K), never from its command line
+    curl_config = directory / "curl.cfg"
+    write_private(curl_config, 'header = "Authorization: ApiKey %s"\ncacert = "%s"\nresolve = "%s:%d:127.0.0.1"\n' % (
+        password, str(ca_file).replace("\\", "\\\\"), server_name, port), 0o600)
+    grant_id = directory.name
+    sh_python, ps_python = python_command()
+    commands["connect"] = "%s -I %s %s ping" % (sh_python, shell_quote(str(ES_SCRIPT)), grant_id)
+    commands["curl"] = "curl -K %s %s" % (shell_quote(str(curl_config)), base)
+    if WINDOWS:
+        commands["connectPowerShell"] = "%s -I %s %s ping" % (ps_python, ps_quote(str(ES_SCRIPT)), grant_id)
+        commands["curlPowerShell"] = "curl.exe -K %s %s" % (ps_quote(str(curl_config)), base)
+    return commands, secret
+
+
+def connect_commands(directory, engine, port, database, user, password, endpoint="SERVICE", tls=None):
     """({"connect": sh, "connectPowerShell": ps or absent}, secret file or None)."""
     if password and (not user or "\n" in password or "\r" in password):
         fail("owl's sealed password cannot be stored for the client")
+    if engine == "ELASTICSEARCH":
+        if password and any(ch in password for ch in '"\\'):
+            fail("owl's API key cannot be stored for the client")
+        return elasticsearch_commands(directory, port, user, password, tls)
     if engine == "GARAGE":
         return storage_commands(directory, port, database, user, password)
     if engine == "REDIS":
         return redis_commands(directory, port, user, password)
+    if engine == "RABBITMQ":
+        return rabbitmq_commands(directory, port, user, password, endpoint)
     if not password:
         account = user or "<your-database-user>"
         name = database or "<database>"
@@ -1035,6 +1152,8 @@ def open_access():
         }
         if requested.get("level"):
             body["level"] = requested["level"]
+        if requested.get("endpoint"):
+            body["endpoint"] = requested["endpoint"]
     if requested.get("ttlMinutes") is not None:
         body["ttlMinutes"] = requested["ttlMinutes"]
     status, parsed = request_owl(opener, "POST", url + path, token, body)
@@ -1057,6 +1176,17 @@ def open_access():
     except ValueError as error:
         abort("%s." % error)
     engine = grant.get("engine") or "POSTGRES"
+    # an owl that knows no endpoint sends none: its access is the service's own port
+    endpoint_kind = "MANAGEMENT" if grant.get("endpoint") == "MANAGEMENT" else "SERVICE"
+    if requested.get("endpoint") == "MANAGEMENT" and endpoint_kind != "MANAGEMENT":
+        # an owl without the choice ignores the field and opens the service's own port
+        abort("this owl opened the service's own port, not the web management (it is older, or the target "
+              "has no web management). Open without \"endpoint\" for the service's port.")
+    if engine == "ELASTICSEARCH" and opened["rolePassword"] and not (
+            server_name_of(parsed.get("tls")) and ca_of(parsed.get("tls"))):
+        # a key nothing here could use safely: without the authority and the name no client can check the cluster
+        abort("owl gave no certificate authority or name for this Elasticsearch, so its certificate cannot be "
+              "checked here and the API key is not kept (owl's Kubernetes integration may be off).")
     directory = root / grant_id
     try:
         directory.mkdir(mode=0o700)
@@ -1068,7 +1198,7 @@ def open_access():
         process.stdin.write((json.dumps({
             "endpoint": endpoint,
             "tunnelToken": opened["tunnelToken"],
-            "port": DEFAULT_PORTS.get(engine, 15432),
+            "port": MANAGEMENT_PORT if endpoint_kind == "MANAGEMENT" else DEFAULT_PORTS.get(engine, 15432),
             "expiresAt": grant.get("expiresAt"),
         }) + "\n").encode("utf-8"))
         process.stdin.close()
@@ -1108,8 +1238,9 @@ def open_access():
     port = int(ready["localPort"])
     user = grant.get("roleName") if isinstance(grant.get("roleName"), str) else None
     database = grant.get("targetDatabase") if isinstance(grant.get("targetDatabase"), str) else None
-    commands, secret = connect_commands(directory, engine, port, database, user, opened["rolePassword"])
-    client = CLIENTS.get(engine, "psql")
+    commands, secret = connect_commands(directory, engine, port, database, user, opened["rolePassword"],
+                                        endpoint_kind, parsed.get("tls"))
+    client = {"RABBITMQ": "owl_rabbitmq.py", "ELASTICSEARCH": "owl_es.py"}.get(engine) or CLIENTS.get(engine, "psql")
     record = {
         "grantId": grant_id,
         "pid": ready.get("pid"),
@@ -1122,6 +1253,7 @@ def open_access():
         "targetLabel": grant.get("targetLabel"),
         "client": client,
         "clientFound": bool(shutil.which(client)),
+        "endpoint": endpoint_kind,
     }
     record.update(commands)
     if engine == "GARAGE":
@@ -1134,20 +1266,76 @@ def open_access():
         record["redisCliFound"] = bool(shutil.which("redis-cli"))
         # with a user, connect is owl_redis.py (Python only); without one, it is redis-cli --askpass
         record["clientFound"] = True if opened["rolePassword"] else record["redisCliFound"]
+    if engine == "RABBITMQ":
+        # owl_rabbitmq.py needs only Python; without a user there is nothing of ours to run, and on the
+        # AMQP port it would have nothing to speak to (it is a client of the web management)
+        record["clientFound"] = bool(opened["rolePassword"])
+        if not opened["rolePassword"] and endpoint_kind != "MANAGEMENT":
+            record["client"] = None
+    if engine == "ELASTICSEARCH":
+        # owl_es.py needs only Python; it runs only with a key and an authority to check the cluster with
+        record["clientFound"] = secret is not None
+        record["curlFound"] = bool(shutil.which("curl"))
     write_private(directory / "state.json", json.dumps(record) + "\n", 0o600)
     public = dict(record)
+    # no account from owl: whose credentials log in — a component of the project's own chart has the project's
+    own = ("the project's own credentials (the user and password its chart gives the application)"
+           if isinstance(grant.get("chartComponentId"), str) else "credentials you already have")
     if engine == "GARAGE":
         public["note"] = (
             "The secret key is not in this output. connect lists the bucket with owl_s3.py (ls, get, put, rm, "
             "head, buckets — see its --help); awsCli uses the AWS CLI with this access's own files. Any S3 "
             "client works at %s with path-style addressing and region %s. When finished, close this access."
             % (public["endpoint"], GARAGE_REGION))
+    elif engine == "ELASTICSEARCH" and secret is not None:
+        public["note"] = (
+            "The API key is not in this output. connect checks the key with owl_es.py, which also lists indices, "
+            "searches, reads, counts and loads documents in bulk — see its --help; curl reads the key, the "
+            "authority (caFile) and the address from this access's own config file. The cluster's certificate "
+            "names %s, not 127.0.0.1: a client trusts caFile, connects to 127.0.0.1:%d and checks the "
+            "certificate against that name. Never turn the check off. When finished, close this access."
+            % (record.get("serverName"), port))
+    elif engine == "ELASTICSEARCH":
+        public["note"] = (
+            "owl created no API key. Log in with %s%s. When finished, close this access."
+            % (own, " — caFile is the cluster's authority, serverName the name its certificate carries"
+               if record.get("caFile") else ""))
+    elif engine == "RABBITMQ" and not opened["rolePassword"]:
+        if endpoint_kind == "MANAGEMENT":
+            how = "web is the management in a browser; log in with %s. " % own
+        else:
+            how = ("Log in with %s: put the user and the password into the URL (amqp://user:password@127.0.0.1:%d/%%2F) "
+                   "where your AMQP client reads it, or give them separately. owl_rabbitmq.py speaks only the web "
+                   "management, which this access does not lead to. " % (own, port))
+        public["note"] = "owl created no user. " + how + "When finished, close this access."
+    elif engine == "RABBITMQ" and endpoint_kind == "MANAGEMENT":
+        public["note"] = (
+            "The password is not in this output. web is the management in a browser (log in as user; the "
+            "password is in this access's rabbitmq.json, which you do not print). connect checks the login with "
+            "owl_rabbitmq.py, which also lists queues, exchanges and bindings, peeks (the messages are put back), "
+            "publishes and purges — see its --help. When finished, close this access.")
+    elif engine == "RABBITMQ":
+        public["note"] = (
+            "The password is not in this output. amqpUrl has none; the full URL for an AMQP client is in the "
+            "file amqpUrlFile (readable only by you; give it to the client, do not print it). connect checks "
+            "that the broker answers. Queues and messages need an access with \"endpoint\":\"MANAGEMENT\". "
+            "When finished, close this access.")
+    elif engine == "REDIS" and not opened["rolePassword"]:
+        public["note"] = (
+            "owl created no user. connect is redis-cli, which asks for the password: log in with %s (add "
+            "--user <name> for a named user; leave --askpass out for a Redis without a password). Redis has "
+            "numbered databases: SELECT <number> after login. When finished, close this access." % own)
     elif engine == "REDIS":
         public["note"] = (
             "The password is not in this output. connect sends PING with owl_redis.py, which sends any one "
             "Redis command (owl_redis.py <access-id> GET <key>) and walks the keys with scan; redisCli starts "
             "redis-cli as this access's user. Redis has numbered databases: --db N selects one. When finished, "
             "close this access.")
+    elif not opened["rolePassword"]:
+        public["note"] = (
+            "owl created no account. Log in with %s. Run connect as printed%s, or point any client at "
+            "127.0.0.1:%d. When finished, close this access."
+            % (own, " (connectPowerShell in PowerShell)" if WINDOWS else "", port))
     else:
         public["note"] = (
             "The password is not in this output. Run connect as printed%s, or point any "
@@ -1226,7 +1414,8 @@ def show_status():
             continue
         row = {key: record.get(key) for key in (
             "grantId", "localPort", "engine", "targetLabel", "expiresAt", "user", "bucket", "connect",
-            "connectPowerShell", "awsCli", "awsCliPowerShell", "redisCli", "redisCliPowerShell")
+            "connectPowerShell", "awsCli", "awsCliPowerShell", "redisCli", "redisCliPowerShell", "endpoint", "web",
+            "amqpUrl", "url", "serverName", "caFile", "curl", "curlPowerShell")
             if key in record}
         row["bridgeRunning"] = bridge_alive(child)
         rows.append(row)

@@ -1,5 +1,5 @@
 ---
-description: Open a temporary tunnel from this computer to a PostgreSQL, MySQL or MS SQL Server database, a Garage (S3) storage or a Redis, in owl, use it, and close it again. Use when the user wants to connect to a database owl runs, query it, load data, read or upload files of an owl storage, look at or change the keys of an owl Redis, or close that access.
+description: Open a temporary tunnel from this computer to a PostgreSQL, MySQL or MS SQL Server database, a Garage (S3) storage, a Redis, a RabbitMQ or an Elasticsearch, in owl, use it, and close it again. Use when the user wants to connect to a database owl runs, query it, load data, read or upload files of an owl storage, look at or change the keys of an owl Redis, look at the queues of an owl RabbitMQ or publish to it, search or load an owl Elasticsearch, or close that access.
 argument-hint: "[application or database]"
 ---
 
@@ -9,7 +9,10 @@ owl can open a time-limited tunnel to a PostgreSQL, MySQL or MS SQL Server
 database and, where it can, a temporary account. A Garage service (owl's S3
 object storage) opens the same way: the tunnel leads to its S3 API, and a
 level gives a temporary access key (section 6). A Redis service opens the same
-way too: a level gives a temporary Redis user (section 7). The tunnel listens on this
+way too: a level gives a temporary Redis user (section 7), and so does a
+RabbitMQ: its AMQP port or its web management, and a temporary RabbitMQ user
+(section 8), and an Elasticsearch: its HTTPS API and a temporary API key
+(section 9). The tunnel listens on this
 computer. A super admin must have switched the feature on (Settings, Database
 access). The account that owns the token must be an admin of the application,
 or an admin of every application bound to a shared service.
@@ -151,10 +154,14 @@ In PowerShell, pipe the JSON in instead: `'{"targetType":…}' | <tunnel> open`.
 
 `targetType` is `APP_INSTANCE`, `APP_EXTERNAL` or `INFRA_SERVICE` (as
 `targets` gave it). `level` is `READ`, `WRITE` or `OWNER`, or omit it for the
-tunnel only. `reason` is required. `ttlMinutes` is at least 5. Omit it for
+tunnel only. A RabbitMQ also takes `"endpoint":"MANAGEMENT"` (section 8). `reason` is required. `ttlMinutes` is at least 5. Omit it for
 owl's default.
 
-A component of the project's own chart has no level:
+A component of the project's own chart (a PostgreSQL, MySQL, MS SQL Server,
+Redis or RabbitMQ it runs; `targets` lists them with `chartComponentId`) has no
+level. owl creates no account there: the user logs in with the project's own
+credentials, and the answer's `note` says so. A RabbitMQ component opens its
+recorded port only (AMQP), never the web management:
 
 ```json
 {"appInstanceId":"<uuid>","chartComponentId":"<uuid>","ttlMinutes":60,"reason":"<why>"}
@@ -250,3 +257,103 @@ name the keys first. `SUBSCRIBE` and `MONITOR` wait for pushes and are
 refused here; use `redisCli` for them. `NOPERM` means the level does not allow
 the command. If Redis restarted while the access is open, owl creates the user
 again within a few minutes: a `WRONGPASS` right after a restart goes away.
+
+## 8. RabbitMQ
+
+A RabbitMQ target has `engine` `RABBITMQ`, no `database`, and `endpoints`:
+`["SERVICE","MANAGEMENT"]` on a RabbitMQ owl runs. The tunnel leads to ONE of
+them, chosen at open:
+
+- `SERVICE` (the default): the AMQP port, for the user's own application or
+  AMQP client. Local port 15673.
+- `MANAGEMENT`: the web management and its HTTP API, for looking at queues
+  and messages. Local port 16672. Choose this one when the user wants to look
+  at or work with queues, and the assistant is to do it.
+
+```json
+{"targetType":"INFRA_SERVICE","targetId":"<uuid>","level":"READ","endpoint":"MANAGEMENT","ttlMinutes":60,"reason":"<why>"}
+```
+
+If owl cannot open the web management (an older owl, or a target without
+one), the script closes the access again and says so; open without
+`endpoint` for the AMQP port.
+
+Levels, on every virtual host: `READ` sees queues, exchanges, bindings and
+message counts, but no message (in RabbitMQ, reading a message takes it off
+its queue); `WRITE` also gets, publishes and purges, binds and unbinds;
+`OWNER` also declares and deletes queues and exchanges. No level reaches
+users, policies or definitions. Without a level the user logs in with a user
+of their own.
+
+The answer has `endpoint` and `user`. For MANAGEMENT also `web` (the address
+for a browser: the user logs in as `user`; the password is in the access's
+`rabbitmq.json`, which you never read or print). For AMQP `amqpUrl` (no
+password) and `amqpUrlFile`, a file with the full URL that the user's client
+can read; never print its content. `connect` checks the login (MANAGEMENT) or
+that the broker answers (AMQP).
+
+The plugin's client is `owl_rabbitmq.py`, next to the tunnel script, called
+with the same Python and the access id; the answers are JSON. Every command
+but `ping` needs a MANAGEMENT access:
+
+```bash
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_rabbitmq.py" <grantId> queues [--vhost V]
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_rabbitmq.py" <grantId> exchanges | bindings | vhosts
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_rabbitmq.py" <grantId> peek <queue> [--count N]
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_rabbitmq.py" <grantId> publish <exchange> <routing-key> <payload | ->
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_rabbitmq.py" <grantId> purge <queue>
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_rabbitmq.py" <grantId> api GET /api/queues/%2F/<queue>
+```
+
+`--vhost` defaults to `/`. `peek` takes messages and puts them back: they
+return marked as redelivered, and a consumer may see them again. Say so
+before you peek a queue a live application consumes. `publish` with the
+exchange `""` sends to the queue named by the routing key. Ask before
+`publish`, `purge` or a changing `api` call, and name the queue first: a
+purge cannot be undone. "the access's level does not allow this" means the
+level is too low. When the access ends, owl closes the user's connections
+and deletes the user.
+
+## 9. Elasticsearch
+
+An Elasticsearch target has `engine` `ELASTICSEARCH` and no `database`. The
+tunnel leads to its HTTPS API (local port 19200). The connection is TLS to the
+cluster itself: its certificate names the cluster's Service, not 127.0.0.1.
+owl's answer gives that name and the cluster's certificate authority; `open`
+writes the authority to the access's `ca.pem` and every client checks the
+certificate against both. Never turn that check off (no `-k`, no
+`--insecure`, no `verify=False`).
+
+Levels, on every index: `READ` searches and reads documents and mappings;
+`WRITE` also indexes, updates and deletes documents (which may add fields to a
+mapping) but creates no index; `OWNER` also creates and deletes indices and
+changes their mappings and settings. No level reaches users, API keys,
+cluster settings, snapshots or pipelines. Without a level the user logs in
+with credentials of their own.
+
+The answer has `user` (the key's name), `url` (`https://<serverName>:<port>/`),
+`serverName` and `caFile`. The key itself is in the access's `es.json` and in
+`curl.cfg`, which you never read or print. `connect` checks the key with the
+plugin's client; `curl` runs curl with the access's config file (the key, the
+authority and the mapping of `serverName` to 127.0.0.1) and takes a path:
+`<curl> https://<serverName>:<port>/_cat/indices?v`.
+
+The plugin's client is `owl_es.py`, next to the tunnel script, called with the
+same Python and the access id; the answers are JSON:
+
+```bash
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_es.py" <grantId> indices [<pattern>]
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_es.py" <grantId> mapping <index>
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_es.py" <grantId> search <index> ['<json body>' | -] [--size N]
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_es.py" <grantId> count <index> ['<json query>' | -]
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_es.py" <grantId> get <index> <id>
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_es.py" <grantId> bulk <file.ndjson | ->
+<python> -I "${CLAUDE_PLUGIN_ROOT}/scripts/owl_es.py" <grantId> api GET /_cluster/health
+```
+
+Ask before `bulk` or a changing `api` call (PUT, POST that writes, DELETE),
+and name the index first: a delete cannot be undone. `bulk` reports each
+refused document. "the access's level does not allow this" means the level
+is too low; "did not verify" means the certificate did not match — stop and
+tell the user, never work around it. The key expires with the access; when
+the access ends, owl invalidates it.
