@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.0
+
+- Skill `status` reads an application's logs (`get_deployment_logs`): when a
+  container crashes or restarts, the assistant finds the cause in the last lines
+  instead of sending you to owl. It needs only the `read` scope and the Member
+  role. owl masks what is shaped like a credential. Needs an owl newer than
+  1.0.69 with a log source set; with an older owl the skill says so.
+
 ## 0.12.0
 
 - A Redis or a RabbitMQ that the project's own chart runs opens like the
