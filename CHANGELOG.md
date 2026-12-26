@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.14.0
+
+- `prepare` knows `release: {trigger: webhook}` (owl 1.0.71 or later): the
+  repository's own CI builds the images and reports each release to owl's
+  release webhook, and owl proposes no workflow of its own.
+- `prepare` passes the repository to `validate_manifest` (owl 1.0.72 or
+  later), so owl reports before the commit what its cluster lacks for the
+  project (operators, kinds its Argo CD project does not allow), also for an
+  app with its own chart.
+
 ## 0.13.0
 
 - Skill `status` reads an application's logs (`get_deployment_logs`): when a
