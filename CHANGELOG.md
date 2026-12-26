@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.0
+
+- `prepare` knows `chart.pullSecrets` (owl 1.0.74 or later): an app whose own
+  chart runs pods in further namespaces (a builds namespace, for example) names
+  them, and owl seals a pull-only credential of the app's Harbor project for
+  each of them at every deploy.
+
 ## 0.14.0
 
 - `prepare` knows `release: {trigger: webhook}` (owl 1.0.71 or later): the

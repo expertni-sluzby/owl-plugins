@@ -151,7 +151,8 @@ Find the facts in the code, not by guessing. Look at:
 3. **Charts.** A Helm chart in the repository (`Chart.yaml`) means
    `chart.path`. No chart means `chart.template: web-service`. Read the chart's
    dependencies and templates for services it already runs
-   (`chartComponents`).
+   (`chartComponents`), and for pods in namespaces other than the release's
+   that pull the app's images (`chart.pullSecrets`, owl 1.0.74 or later).
 4. **Ports**: `EXPOSE` in the Dockerfile, `PORT` defaults, `server.port`,
    `app.listen(...)`, `ASPNETCORE_URLS`, `uvicorn --port`.
 5. **Health endpoints** (`/health`, `/healthz`, `/actuator/health`, `/ready`).
