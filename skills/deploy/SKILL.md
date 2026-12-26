@@ -116,7 +116,7 @@ Deploys are asynchronous. Check progress with `get_deployment_status`:
 
 Check a few times with a pause between checks; do not poll in a tight loop. If
 it fails, explain the error in plain words and suggest the `status` skill
-(`/owl:status`) to look at readiness checks. Never redeploy automatically after
+(`/owl:status`) to look at the application's logs and readiness checks. Never redeploy automatically after
 a failure: ask first.
 
 ## When the user has no access

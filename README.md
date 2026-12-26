@@ -17,8 +17,9 @@ runs the plugin's MCP server — and adds five skills and a check:
   always shows what it will do and asks you first.
 - **Configure.** Change an application's custom domains and plain environment
   variables, then roll the change out. Secret values stay in owl.
-- **Status.** What runs where, whether it is healthy, and owl's readiness
-  checks, with what to do about a failing one.
+- **Status.** What runs where, whether it is healthy, what an application
+  writes to its logs, and owl's readiness checks, with what to do about a
+  failing one.
 - **Database tunnel.** Open a time-limited tunnel from this computer to a
   PostgreSQL, MySQL or MS SQL Server database owl knows, or to a Garage (S3)
   storage, a Redis, a RabbitMQ or an Elasticsearch owl runs, use it, and close it. The tunnel token and the
@@ -62,7 +63,10 @@ See [Privacy](#privacy) for what the plugin sends and where.
   variables, and rolling out a whole project environment, need an owl with the
   configuration tools (`get_application_settings`, `set_custom_domains`,
   `set_environment_variables`, `list_project_environments`,
-  `deploy_project_environment` — owl 1.0.55 or later). You need its address and
+  `deploy_project_environment` — owl 1.0.55 or later). Reading an application's
+  logs needs an owl with the `get_deployment_logs` tool (newer than 1.0.69) and
+  a log source set in it (**Settings → Log viewer (Loki)**, by a super-admin).
+  You need its address and
   a personal API token (below).
 - A **personal API token** from owl: **Settings → API tokens → New token**.
   Choose its scopes by what the assistant should be able to do:
@@ -111,7 +115,7 @@ gives the role).
 
 | Claude should… | Role on the application | Token scopes |
 |---|---|---|
-| read status, deployments and readiness | Member | `read` |
+| read status, deployments, logs and readiness | Member | `read` |
 | deploy, redeploy and stop | Member | `read`, `deploy` |
 | roll out a project environment | a role on every application of the environment (Admin of the project for a protected one) | `read`, `deploy` |
 | change custom domains and environment variables | Admin | `read`, `write` |
@@ -401,7 +405,7 @@ installed plugin at its version. See `CHANGELOG.md` for what changed.
 | `/owl:prepare` | For a repository owl already runs: reads owl's own export of the manifest (`get_manifest`), shows what owl holds that a manifest does not carry, compares it with the repository's file, and adds or updates the file through owl's pull request (`open_manifest_pull_request`, needs `write` and Admin of every application of the repository) or a local commit, with your consent. What the code suggests beyond owl's export is listed for you to decide. Otherwise: writes `.owl-manifest.yaml` from the code, validates it with owl until it is valid, shows it to you, commits it to the default branch with your consent (through a pull request where your repository works that way), imports it, and gives you the review URL. Tells you which secret values owl will generate and which you will type at approval. |
 | `/owl:deploy` | Deploys a release, redeploys or stops a deployment, or rolls out a whole project environment. Shows the application, release, environment and instance first and waits for your yes. |
 | `/owl:configure` | Changes an application's custom domains (and whether owl's generated address is still served) and its plain environment variables, after showing the change and getting your yes, then offers the rollout. Never a secret value: those stay on the application's Secrets tab in owl. |
-| `/owl:status` | Lists applications and their running deployments, health and readiness checks, and explains what to do about a failing check. Says whether the repository's manifest still matches what owl runs. |
+| `/owl:status` | Lists applications and their running deployments, health, logs and readiness checks, and explains what to do about a failing check. Says whether the repository's manifest still matches what owl runs. |
 | `/owl:database-access` | Opens a temporary tunnel from this computer to a PostgreSQL, MySQL or MS SQL Server database, then closes it. Asks for the database, the level and the duration first. The password stays in a local file and is not shown in the chat. |
 
 Claude also uses the skills on its own when your request matches. The detailed
@@ -500,6 +504,10 @@ tunnel reads them from the copy its hook keeps in the plugin's data folder;
 elsewhere from the environment or from the settings file you wrote. What owl does with the calls is
 up to the owl installation you use; owl audits every tool call made with your
 token.
+
+owl answers a log request with the application's own log lines, so they reach
+your assistant and the model provider it uses. owl masks what is shaped like a
+credential; other private data in the lines is not masked.
 
 ## Trademarks
 
