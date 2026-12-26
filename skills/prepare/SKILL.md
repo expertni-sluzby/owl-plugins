@@ -186,7 +186,9 @@ Find the facts in the code, not by guessing. Look at:
    owl's workflows, the block does no harm: owl compares them with its own and
    keeps identical files. Ask whether they want a preview deployment per pull
    request; "yes" means `previews: true` in the `release` block (that is what
-   creates the preview workflows).
+   creates the preview workflows). If the repository's own CI already builds
+   the images and the user wants to keep it, use `release: {trigger: webhook}`
+   instead (no previews with it); the reference says what the CI must send.
 10. **Exposure**: is the app for the internet (a public site, an API, a webhook
     receiver: `public`), for the customer's own network (`internal`, the
     default), or only for other apps in the cluster (`none`)? Ask if unsure.
@@ -219,15 +221,24 @@ For every variable the code reads, decide one of:
 
 1. Write `.owl-manifest.yaml` at the repository root. Keep names in the full
    form (`shop-api`), declare `resources` for every app (estimates; say so).
-2. Call `validate_manifest` with the whole file as `content`. If the plugin's
-   hook already reported errors after your write, fix those first.
+2. Call `validate_manifest` with the whole file as `content`, and with
+   `repository` set to the repository's `owner/repo` (Step 0). With the
+   repository, owl also reads each `chart.path` app's own chart and reports
+   the operators and Argo CD project kinds its cluster lacks. If the tool's
+   schema has no `repository` (an owl before 1.0.72), call it with `content`
+   only. If the plugin's hook already reported errors after your write, fix
+   those first.
 3. If `valid` is false, fix each error (`path`, `line`, `message`) and validate
    again. Repeat until it is valid. Never "fix" a credential error by changing
    the value's shape: remove the value.
 4. When valid, read the answer:
    - `summary`: the apps, services, stack and secret count owl understood;
      check it matches your intent;
-   - `summary.gaps`: what owl cannot set up from this file yet. Tell the user;
+   - `summary.gaps`: what owl cannot set up from this file yet, including
+     what owl's cluster lacks (an operator, a kind the project does not
+     allow). Tell the user each one with owl's words: a gap of the cluster is
+     fixed by an owl super-admin or the cluster's platform team, not in the
+     file;
    - `onboardingStartable: false` with `platformRefusal`: the import cannot
      start on this owl now. Tell the user what owl said (a super-admin fixes it
      on owl's `/setup` page). You can still commit the file.

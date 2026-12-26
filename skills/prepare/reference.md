@@ -254,10 +254,22 @@ app's image. Write `release: {trigger: tag}` (as `spec.release` for all apps)
 unless the user declines. If the repository already holds owl's workflows the
 block does no harm: owl compares the files and keeps identical ones.
 
+If the repository's own CI builds the images and should keep doing it (for
+example it builds a target of a multi-stage Dockerfile, builds several images,
+or deploys only some releases), write `release: {trigger: webhook}` instead,
+after the user confirms. owl then proposes no build or release workflow. The
+CI must report each built image to owl's release webhook
+(`POST /api/v2/webhooks/release`, the application's webhook token from its
+Webhook tab in owl) and a failed build to `POST /api/v2/webhooks/build-failed`.
+owl's readiness list then shows whether a release has arrived and whether its
+image is in owl's Harbor. `webhook` needs owl 1.0.71 or later: if
+`validate_manifest` refuses it, leave the `release` block out and tell the user
+that owl will not know about the CI's releases until owl is upgraded.
+
 | Field | Rule |
 |---|---|
-| `trigger` | `tag` (default and only value): publishing a GitHub release builds the image and owl deploys it. |
-| `previews` | `true` = every pull request gets its own preview deployment. Default `false`. |
+| `trigger` | `tag` (default): publishing a GitHub release builds the image with owl's workflow and owl deploys it. `webhook`: the repository's own CI builds the image and reports each release to owl's release webhook; owl proposes no workflow. |
+| `previews` | `true` = every pull request gets its own preview deployment. Default `false`. Not allowed with `trigger: webhook`. |
 | `previewTtlHours` | 1 to 720, only with `previews: true`. Default 24. |
 
 ### `stack`
