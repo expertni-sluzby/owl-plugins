@@ -160,7 +160,7 @@ Backing services: caches, brokers, shared databases, search, object storage.
 | Field | Rule |
 |---|---|
 | `name` | A short name used inside this file (what `uses[].service` refers to): lowercase letters, digits and `-`, starting with a letter, not ending with `-`, at most 30 characters. |
-| `engine` | `mssql`, `mysql`, `redis`, `rabbitmq`, `postgres`, `kafka`, `elasticsearch`, `nats` or `garage` (S3-compatible object storage). |
+| `engine` | `mssql`, `mysql`, `redis`, `rabbitmq`, `postgres`, `kafka`, `elasticsearch`, `nats`, `garage` (S3-compatible object storage) or `clamav` (ClamAV's clamd for virus scanning; owl 1.0.76 or later). |
 | `placement` | `provisioned` (default: owl runs it outside the app charts; shareable), `bundled` (inside one app's chart) or `external` (runs outside the cluster; the reviewer types its address and credentials at approval). |
 | `bundledIn` | Only with `placement: bundled`: the app whose chart carries it. It must use the service. Required when several apps use it. |
 | `storage` | Volume size, as for `database.storage`. Not for `external`. |
@@ -175,6 +175,12 @@ Rules owl checks:
   runs one node, so `replicas: 3` on a bundled service is a gap too.
 - An S3 store the code needs: use `engine: garage` (owl provisions one) or
   `placement: external` for a store outside the cluster.
+- A `clamav` service has no authentication: its `uses` entry injects only
+  `<PREFIX>_HOST`, `_PORT` and `_URL` (`tcp://host:3310`), and `uses[].env`
+  takes only those three sources. `storage` is refused (the signatures live on
+  an emptyDir and download again at every start). An external clamd is an
+  address (`tcp://host[:3310]`), never a user or password. owl lets only the
+  pods of the apps that use it reach clamd.
 
 ### `uses[]` (on an app, at most 20)
 
@@ -290,7 +296,7 @@ needs `build.workflow`, else owl reports a gap.
 The answer to owl's service-coverage check, so an import does not ask again:
 the code uses a service, but owl should not provide it. Each entry has
 `engine` (`postgres`, `mysql`, `mssql`, `redis`, `rabbitmq`, `kafka`,
-`elasticsearch`, `nats`) and `reason` (1 to 300 characters, never a secret, for
+`elasticsearch`, `nats`, `clamav`) and `reason` (1 to 300 characters, never a secret, for
 example "Only the integration tests use Kafka."). One entry per engine. Never an
 engine the same app is given (its own database, a service it uses, a chart
 component). Ask the user before you decline anything: it is their decision.

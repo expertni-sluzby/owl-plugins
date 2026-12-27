@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.0
+
+- `prepare` knows the `clamav` engine (owl 1.0.76 or later): ClamAV's clamd
+  for virus scanning as a provisioned service, a declined engine or a chart
+  component. It has no credentials: an app gets only its host, port and URL.
+
 ## 0.15.0
 
 - `prepare` knows `chart.pullSecrets` (owl 1.0.74 or later): an app whose own
