@@ -102,7 +102,7 @@ spec:
 | `path` | no | The app's directory, relative to the repository root. Its Dockerfile is `<path>/Dockerfile`. Default `.`. No `..`, no leading `/`. Unique in the file (one Dockerfile per directory). |
 | `build.context` | no | The docker build context: the app's `path` (default) or `.`. Use `.` for a module of a build rooted higher up (a Maven reactor, a Gradle settings file, a pnpm or npm workspace). No other value is allowed. |
 | `build.workflow` | no | Only for a stack member without a release of its own: the workflow file name in `.github/workflows` (ends in `.yml` or `.yaml`) that builds its image. |
-| `chart` | yes | Exactly one of `path` (a chart directory in this repository, for example `helm/shop-api`) or `template: web-service` (owl's generic web-service chart). |
+| `chart` | yes | Exactly one of `path` (a chart directory in this repository, for example `helm/shop-api`) or `template: web-service` (owl's generic web-service chart). With `path`, also `pullSecrets` (see below). |
 | `port` | unless `exposure: none` | The port the app listens on, 1 to 65535. With `template: web-service` and a port other than 8080, owl proposes the matching service port. |
 | `exposure` | no | Who must reach the app: `internal` (default; the customer's network only), `public` (the internet: a public site, an API, a webhook receiver) or `none` (only other apps in the cluster; owl publishes no hostname). |
 | `tls` | no | Which certificate, by role: `default` (default), `internal` or `public`. Never an issuer's name. Not allowed with `exposure: none` unless `default`. |
@@ -309,6 +309,29 @@ StatefulSet). owl records them and manages nothing of them. Each entry:
 Read the chart (`Chart.yaml` dependencies, the `charts/` folder, the templates)
 to find the Service name. Never both decline and record the same engine.
 
+### `chart.pullSecrets[]` (only with `chart.path`, at most 8)
+
+Further namespaces the app's OWN chart runs pods in that pull the app's images
+from owl's Harbor (for example a `<release namespace>-builds` namespace the
+chart creates). owl seals the credential of a PULL-ONLY robot of the app's
+Harbor project for each of them at every deploy and puts the sealed
+`.dockerconfigjson` at `valuesPath`; the chart renders it as a SealedSecret of
+type `kubernetes.io/dockerconfigjson` named `name` in that namespace. owl's own
+pull secret (`regcred`) covers only the release namespace. Needs owl 1.0.74 or
+later: if `validate_manifest` refuses the field (an older owl), leave it out and
+tell the user that those pods need a pull secret set up by hand.
+
+| Field | Rule |
+|---|---|
+| `namespaceSuffix` | The namespace is `<release namespace>-<suffix>`. 1 to 20 lowercase letters, digits or `-`, starting and ending with a letter or digit. |
+| `name` | The Secret name the chart's pods pull with (`imagePullSecrets`). A lowercase Kubernetes name, at most 63 characters; once per namespace. |
+| `valuesPath` | Where in the chart's values the sealed `.dockerconfigjson` goes, for example `builds.pullSecret.sealedValue`. 1 to 6 dot-separated keys, at most 200 characters. Never under a key owl writes itself (`fullnameOverride`, `image`, `imagePullSecrets`, `imageCredentials`, `ingress`, `owl`, `appSecrets`, `boundServices`, `global`), and never equal to, inside or around another entry's path. |
+
+Read the chart's templates for objects with a `namespace:` other than the
+release's and for `Namespace` objects, and for the values key the chart reads
+the sealed pull secret from. Declare only namespaces the chart actually renders
+pods in with the current values: owl seals for every entry at every deploy.
+
 ### `cronJobs[]` (on an app, at most 20)
 
 Scheduled jobs that run the app's OWN image with its env. They render only with
@@ -425,7 +448,8 @@ that comment with an address in it: the file must work with any owl.
    like `ports:` or `replica:` is an error that lists the allowed fields.
 2. `port` missing on an app whose `exposure` is not `none`.
 3. `tls: internal` or `tls: public` with `exposure: none`.
-4. `chart` with both `path` and `template`, or with neither.
+4. `chart` with both `path` and `template`, or with neither; `pullSecrets` with
+   `template`.
 5. `build.context` other than the app's `path` or `.`.
 6. Two apps with the same `name` or the same `path`.
 7. A number or boolean as an `env` value (write `"3000"`, `"true"`).
