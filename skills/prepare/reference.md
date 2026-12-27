@@ -102,7 +102,7 @@ spec:
 | `path` | no | The app's directory, relative to the repository root. Its Dockerfile is `<path>/Dockerfile`. Default `.`. No `..`, no leading `/`. Unique in the file (one Dockerfile per directory). |
 | `build.context` | no | The docker build context: the app's `path` (default) or `.`. Use `.` for a module of a build rooted higher up (a Maven reactor, a Gradle settings file, a pnpm or npm workspace). No other value is allowed. |
 | `build.workflow` | no | Only for a stack member without a release of its own: the workflow file name in `.github/workflows` (ends in `.yml` or `.yaml`) that builds its image. |
-| `chart` | yes | Exactly one of `path` (a chart directory in this repository, for example `helm/shop-api`) or `template: web-service` (owl's generic web-service chart). With `path`, also `pullSecrets` (see below). |
+| `chart` | yes | Exactly one of `path` (a chart directory in this repository, for example `helm/shop-api`) or `template: web-service` (owl's generic web-service chart). With `path`, also `pullSecrets` and `valuesFile` (see below). |
 | `port` | unless `exposure: none` | The port the app listens on, 1 to 65535. With `template: web-service` and a port other than 8080, owl proposes the matching service port. |
 | `exposure` | no | Who must reach the app: `internal` (default; the customer's network only), `public` (the internet: a public site, an API, a webhook receiver) or `none` (only other apps in the cluster; owl publishes no hostname). |
 | `tls` | no | Which certificate, by role: `default` (default), `internal` or `public`. Never an issuer's name. Not allowed with `exposure: none` unless `default`. |
@@ -337,6 +337,27 @@ Read the chart's templates for objects with a `namespace:` other than the
 release's and for `Namespace` objects, and for the values key the chart reads
 the sealed pull secret from. Declare only namespaces the chart actually renders
 pods in with the current values: owl seals for every entry at every deploy.
+
+### `chart.valuesFile` (only with `chart.path`)
+
+A YAML file in the repository that is the app's values template, in place of
+the template stored on owl's Chart tab. At every deploy owl reads it at the
+release's commit (the same repository and commit Argo CD takes the chart
+from), fills in its placeholders (`{{DOMAIN}}`, `{{NAMESPACE}}`, `{{IMAGE_TAG}}`
+and the others owl knows) and uses it; nobody copies it into owl, and the
+Chart tab only shows it. A file owl cannot read or use (missing at that
+commit, more than 100,000 characters, not a YAML map, empty) fails the deploy
+before Argo CD syncs anything; owl never falls back to the stored template.
+While it is set, owl refuses edits of the stored template. Needs owl 1.0.77 or
+later: if `validate_manifest` refuses the field, leave it out and tell the
+user the template is kept on the Chart tab.
+
+The value is a path relative to the repository root, for example
+`helm/shop/values-prod.yaml`: names separated by `/`, no `..`, no leading `/`,
+ending in `.yaml` or `.yml`, at most 200 characters. Use it when the
+repository already holds such a file, or when the user wants the deployment's
+values reviewed in pull requests. The file never holds a secret value (only
+sealed values, which are ciphertext).
 
 ### `cronJobs[]` (on an app, at most 20)
 
