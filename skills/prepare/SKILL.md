@@ -167,7 +167,9 @@ Find the facts in the code, not by guessing. Look at:
    MS SQL, Redis (`ioredis`, `redis`, `go-redis`, `StackExchange.Redis`,
    Lettuce/Jedis), RabbitMQ (`amqplib`, `pika`, `RabbitMQ.Client`, Spring AMQP),
    Kafka, Elasticsearch/OpenSearch, NATS, S3 (`@aws-sdk/client-s3`, `boto3`,
-   `minio`). Decide for each one:
+   `minio`), ClamAV's clamd for virus scanning (`clamscan`, `clamdjs`, `pyclamd`,
+   `nClam`, a `CLAMAV_HOST` or `CLAMD_HOST` variable, a socket to port 3310).
+   Decide for each one:
    - only this app uses a PostgreSQL or MS SQL database: `database`;
    - shared, or another engine: a `service` (`provisioned` by default) plus
      `uses` with the prefix and `uses[].env` names the code already reads;
