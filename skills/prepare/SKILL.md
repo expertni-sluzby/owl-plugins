@@ -153,6 +153,10 @@ Find the facts in the code, not by guessing. Look at:
    dependencies and templates for services it already runs
    (`chartComponents`), and for pods in namespaces other than the release's
    that pull the app's images (`chart.pullSecrets`, owl 1.0.74 or later).
+   A values file the repository keeps for owl's deployment (for example
+   `values-<environment>.yaml` next to `values.yaml`, with owl's placeholders
+   such as `{{DOMAIN}}`) is `chart.valuesFile` (owl 1.0.77 or later): owl
+   then reads it at each release's commit and nobody copies it into owl.
 4. **Ports**: `EXPOSE` in the Dockerfile, `PORT` defaults, `server.port`,
    `app.listen(...)`, `ASPNETCORE_URLS`, `uvicorn --port`.
 5. **Health endpoints** (`/health`, `/healthz`, `/actuator/health`, `/ready`).

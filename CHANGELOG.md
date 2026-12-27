@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.0
+
+- `prepare` knows `chart.valuesFile` (owl 1.0.77 or later): an app with its
+  own chart names the values file of its repository, and owl reads it at each
+  release's commit instead of a template copied into the Chart tab.
+
 ## 0.16.0
 
 - `prepare` knows the `clamav` engine (owl 1.0.76 or later): ClamAV's clamd
