@@ -102,7 +102,7 @@ spec:
 | `path` | no | The app's directory, relative to the repository root. Its Dockerfile is `<path>/Dockerfile`. Default `.`. No `..`, no leading `/`. Unique in the file (one Dockerfile per directory). |
 | `build.context` | no | The docker build context: the app's `path` (default) or `.`. Use `.` for a module of a build rooted higher up (a Maven reactor, a Gradle settings file, a pnpm or npm workspace). No other value is allowed. |
 | `build.workflow` | no | Only for a stack member without a release of its own: the workflow file name in `.github/workflows` (ends in `.yml` or `.yaml`) that builds its image. |
-| `chart` | yes | Exactly one of `path` (a chart directory in this repository, for example `helm/shop-api`) or `template: web-service` (owl's generic web-service chart). With `path`, also `pullSecrets` and `valuesFile` (see below). |
+| `chart` | yes | Exactly one of `path` (a chart directory in this repository, for example `helm/shop-api`) or `template: web-service` (owl's generic web-service chart). With `path`, also `pullSecrets`, `secretTargets` and `valuesFile` (see below). |
 | `port` | unless `exposure: none` | The port the app listens on, 1 to 65535. With `template: web-service` and a port other than 8080, owl proposes the matching service port. |
 | `exposure` | no | Who must reach the app: `internal` (default; the customer's network only), `public` (the internet: a public site, an API, a webhook receiver) or `none` (only other apps in the cluster; owl publishes no hostname). |
 | `tls` | no | Which certificate, by role: `default` (default), `internal` or `public`. Never an issuer's name. Not allowed with `exposure: none` unless `default`. |
@@ -338,6 +338,34 @@ release's and for `Namespace` objects, and for the values key the chart reads
 the sealed pull secret from. Declare only namespaces the chart actually renders
 pods in with the current values: owl seals for every entry at every deploy.
 
+### `chart.secretTargets[]` (only with `chart.path`, at most 16)
+
+Secrets the app's OWN chart renders from the app's secrets, one per component
+that must hold only its own keys (for example an `admin-api` and an
+`orchestrator` Secret). Without targets owl seals every secret of the app into
+ONE Secret (`<instance>-secrets`) and sets it at `appSecrets` and the Secrets
+tab's Helm values path; a chart that does not read those gets nothing. With
+targets owl seals, at every deploy, each key whose secret holds a value in owl
+for the target's namespace and Secret name (scope strict) and merges the
+ciphertexts KEY BY KEY into the map at `valuesPath`: keys the repository sealed
+into that map itself stay, and owl's key replaces a same-named one. A key owl
+holds no value for is left to the chart's values. A secret any target names
+goes only to its targets. Needs owl 1.0.80 or later: if `validate_manifest`
+refuses the field, leave it out and tell the user.
+
+| Field | Rule |
+|---|---|
+| `namespaceSuffix` | Optional. Leave it out for the release namespace; set, the namespace is `<release namespace>-<suffix>` (1 to 20 lowercase letters, digits or `-`). |
+| `name` | The Secret the chart's SealedSecret creates there. A lowercase Kubernetes name, at most 63 characters; once per namespace; never a pull secret's, never `regcred`, never a Secret owl renders itself in the release namespace (the deploy refuses those). |
+| `valuesPath` | Where the chart reads the map of key to sealed value, for example `sealedSecrets.adminApi`. The same rules as `pullSecrets[].valuesPath`; the value there must be a map (or absent), or the deploy fails. |
+| `keys` | 1 to 100 entries, each `key` (the data key in the Secret) and optionally `secret` (the app secret whose value it carries; default the secret named like the key). Every carried secret must be declared in the app's `secrets`. One secret may feed several keys and targets. |
+
+Read the chart's templates for SealedSecrets it renders from its values and
+the values key each one reads. The chart must render a map of key to
+ciphertext as `encryptedData`; offer that change if it reads another shape.
+Declare the secrets as usual in `secrets`: `required: false` for a key the
+repository already seals (a value typed in owl then overrides it).
+
 ### `chart.valuesFile` (only with `chart.path`)
 
 A YAML file in the repository that holds the app's values. At every deploy
@@ -484,8 +512,9 @@ that comment with an address in it: the file must work with any owl.
    like `ports:` or `replica:` is an error that lists the allowed fields.
 2. `port` missing on an app whose `exposure` is not `none`.
 3. `tls: internal` or `tls: public` with `exposure: none`.
-4. `chart` with both `path` and `template`, or with neither; `pullSecrets` with
-   `template`.
+4. `chart` with both `path` and `template`, or with neither; `pullSecrets` or
+   `secretTargets` with `template`; a `secretTargets` key carrying a secret the
+   app's `secrets` does not declare.
 5. `build.context` other than the app's `path` or `.`.
 6. Two apps with the same `name` or the same `path`.
 7. A number or boolean as an `env` value (write `"3000"`, `"true"`).
