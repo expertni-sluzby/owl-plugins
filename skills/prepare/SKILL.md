@@ -151,8 +151,11 @@ Find the facts in the code, not by guessing. Look at:
 3. **Charts.** A Helm chart in the repository (`Chart.yaml`) means
    `chart.path`. No chart means `chart.template: web-service`. Read the chart's
    dependencies and templates for services it already runs
-   (`chartComponents`), and for pods in namespaces other than the release's
-   that pull the app's images (`chart.pullSecrets`, owl 1.0.74 or later).
+   (`chartComponents`), for pods in namespaces other than the release's
+   that pull the app's images (`chart.pullSecrets`, owl 1.0.74 or later), and
+   for SealedSecrets the chart renders per component from its values, which
+   owl can fill with the app's secrets (`chart.secretTargets`, owl 1.0.80 or
+   later).
    A values file the repository keeps for owl's deployment (for example
    `values-<environment>.yaml` next to `values.yaml`, with owl's placeholders
    such as `{{DOMAIN}}`) is `chart.valuesFile` (owl 1.0.77 or later): owl

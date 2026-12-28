@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.19.0
+
+- `prepare` knows `chart.secretTargets` (owl 1.0.80 or later): an app with its
+  own chart names the Secrets the chart renders per component, each with its
+  keys, and owl merges the secrets it holds into them key by key over what the
+  repository sealed itself.
+- `status` explains the `CHART_SECRET_TARGETS` readiness check, and the
+  `APP_SECRETS` check as owl 1.0.79 reports it: for an app with its own chart
+  owl reads the chart's templates and says when they never read the sealed
+  secrets (`appSecrets` or the Secrets tab's Helm values path), so the values
+  would reach no pod.
+
 ## 0.18.0
 
 - `prepare`, `configure` and `status` describe owl 1.0.78's two layers for
