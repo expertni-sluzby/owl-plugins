@@ -39,6 +39,14 @@ the `read` scope. Call each tool by the name this harness lists. The tool's own 
 `get_deployment_status` with the `deploymentId`:
 
 - `deployment.status`; `FAILED` comes with `errorMessage` (owl's own words).
+- `deployment.argocdSync` (owl 1.0.78 or later): what Argo CD did with the
+  deployment after owl wrote its application. `PENDING`: owl waits for Argo
+  CD's sync, so a `DEPLOYED` status is not confirmed yet; check again in a
+  minute. `SUCCEEDED`: Argo CD synced it. `UNKNOWN`: owl could not read Argo CD
+  in time; judge by `argocd.syncStatus` and `healthStatus`. `FAILED`: Argo CD's
+  sync failed or did not finish, the deployment is `FAILED`, and `errorMessage`
+  carries Argo CD's message; quote it. `null`: not watched (older deployments,
+  an older owl, simulation). `list_deployments` carries the same field.
 - `argocdEnabled` true: `argocd.syncStatus` (`Synced` / `OutOfSync`),
   `argocd.healthStatus` (`Healthy`, `Progressing`, `Degraded`, `Missing`,
   `Suspended`) with `healthMessage`, `operationPhase` and `operationMessage`,
@@ -56,6 +64,27 @@ How to read it:
 - `OutOfSync` with a failed operation: the chart did not apply. The operation
   message names the resource and the reason (a values error, a missing CRD, a
   refused namespace).
+
+`warnings` lists what owl found wrong with a `DEPLOYED` deployment that
+`Synced` and `Healthy` do not show, each with a `code` and a `message`:
+
+- `TLS_CERTIFICATE`: the public host's certificate cannot be issued or is not
+  valid, so browsers refuse the host. The message names the Ingress, the host,
+  the secret and the issuer, and, when owl can see it, cert-manager's reason
+  (for example the ACME challenge's self-check answer "wrong status code
+  '502', expected '200'") and when cert-manager tries again. Quote that reason
+  to the user and explain it. Do not send the user to their DNS settings
+  unless the reason is about DNS (for example "no such host", NXDOMAIN, "no
+  valid A records"): a 502 from the self-check means the host's ingress or the
+  application answers with an error, not that DNS is wrong. When the message
+  says owl sees no ACME challenge because Argo CD does not track
+  cert-manager's CertificateRequests, say that the reason is not visible to
+  owl, and that the platform team can make it visible by no longer excluding
+  `cert-manager.io` `CertificateRequest` in Argo CD's `resource.exclusions`.
+- `HTTP_STATUS` (owl 1.0.78 or later): a public host owl assigned answers a
+  server error, for example HTTP 502. The container may be down or crashing,
+  or the Service may point at the wrong port: read the logs (next section)
+  and `unhealthyResources`.
 
 ## Logs of a deployment
 
@@ -115,6 +144,7 @@ What to do about common missing checks:
 | `PORTABLE_WORKFLOWS` | The repository holds an older owl workflow shape | Accept owl's offered workflow upgrade in owl. |
 | `IMAGE_VULNERABILITIES` | Harbor found vulnerabilities in the running image | Informational; update the base image or dependencies. |
 | `OPERATOR`, `POSTGRES_OPERATOR` | The cluster lacks an operator a service needs | Install it from owl (an owl admin). |
+| `CHART_VALUES_FILE` | owl cannot use the app's values file (`chart.valuesFile`) at the latest release's commit: missing, too long, not a YAML map; deploys fail until it is fixed | Fix or add the file in the repository (offer the change), or remove `chart.valuesFile` from the manifest and import it. Owl's Chart tab holds only an override merged on top of the file (owl 1.0.78 or later). |
 
 For a check not in this table, explain its `detail` in plain words. If the fix
 is a change in the repository (a Dockerfile, a chart, a workflow, the manifest),

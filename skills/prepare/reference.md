@@ -340,16 +340,25 @@ pods in with the current values: owl seals for every entry at every deploy.
 
 ### `chart.valuesFile` (only with `chart.path`)
 
-A YAML file in the repository that is the app's values template, in place of
-the template stored on owl's Chart tab. At every deploy owl reads it at the
-release's commit (the same repository and commit Argo CD takes the chart
-from), fills in its placeholders (`{{DOMAIN}}`, `{{NAMESPACE}}`, `{{IMAGE_TAG}}`
-and the others owl knows) and uses it; nobody copies it into owl, and the
-Chart tab only shows it. A file owl cannot read or use (missing at that
-commit, more than 100,000 characters, not a YAML map, empty) fails the deploy
-before Argo CD syncs anything; owl never falls back to the stored template.
-While it is set, owl refuses edits of the stored template. Needs owl 1.0.77 or
-later: if `validate_manifest` refuses the field, leave it out and tell the
+A YAML file in the repository that holds the app's values. At every deploy
+owl reads it at the release's commit (the same repository and commit Argo CD
+takes the chart from) as the BASE, merges the template on owl's Chart tab on
+top of it as an OVERRIDE, fills in the placeholders (`{{DOMAIN}}`,
+`{{NAMESPACE}}`, `{{IMAGE_TAG}}` and the others owl knows) and uses the result.
+The merge is that of two Helm `-f` files: maps merge, a value or list of the
+override replaces the file's, `key: null` in the override removes the file's
+key, and an empty override means exactly the file. Nobody copies the file into
+owl, and owl never changes it.
+
+When the values file is first set, owl moves the template its Chart tab held
+aside (shown there to copy from) and the override starts empty, so the next
+deploy renders exactly the file. The Chart tab, `set_environment_variables`
+and owl's onboarding cards then write the override. A file owl cannot read or
+use (missing at that commit, more than 100,000 characters, not a YAML map,
+empty) fails the deploy before Argo CD syncs anything; owl never falls back to
+the override alone. Needs owl 1.0.77 or later (owl 1.0.77 deployed the file
+alone and refused edits of the Chart tab's template; 1.0.78 adds the
+override): if `validate_manifest` refuses the field, leave it out and tell the
 user the template is kept on the Chart tab.
 
 The value is a path relative to the repository root, for example

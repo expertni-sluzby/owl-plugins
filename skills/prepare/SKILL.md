@@ -156,7 +156,9 @@ Find the facts in the code, not by guessing. Look at:
    A values file the repository keeps for owl's deployment (for example
    `values-<environment>.yaml` next to `values.yaml`, with owl's placeholders
    such as `{{DOMAIN}}`) is `chart.valuesFile` (owl 1.0.77 or later): owl
-   then reads it at each release's commit and nobody copies it into owl.
+   then reads it at each release's commit as the base, and nobody copies it
+   into owl. From owl 1.0.78 what owl's Chart tab holds is an override merged
+   on top of the file; owl 1.0.77 deployed the file alone.
 4. **Ports**: `EXPOSE` in the Dockerfile, `PORT` defaults, `server.port`,
    `app.listen(...)`, `ASPNETCORE_URLS`, `uvicorn --port`.
 5. **Health endpoints** (`/health`, `/healthz`, `/actuator/health`, `/ready`).

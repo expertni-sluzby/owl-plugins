@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.18.0
+
+- `prepare`, `configure` and `status` describe owl 1.0.78's two layers for
+  `chart.valuesFile`: the repository's file is the base and owl's Chart tab
+  holds an override merged on top of it. `set_environment_variables` writes
+  that override (a removed entry of the file becomes `NAME: null`) and no
+  longer meets a 409. `status` explains the `CHART_VALUES_FILE` readiness
+  check.
+- `deploy` and `status` know owl 1.0.78's `argocdSync` on a deployment: a
+  `DEPLOYED` answer with `argocdSync` `PENDING` is not finished, so `deploy`
+  follows it until Argo CD synced it or the deployment failed, and then quotes
+  Argo CD's message. `status` explains each `argocdSync` value and the warning
+  `HTTP_STATUS`. For `TLS_CERTIFICATE` it quotes cert-manager's reason, sends
+  the user to DNS only for a DNS reason, and explains the Argo CD
+  `resource.exclusions` setting that hides the reason.
+
 ## 0.17.0
 
 - `prepare` knows `chart.valuesFile` (owl 1.0.77 or later): an app with its
