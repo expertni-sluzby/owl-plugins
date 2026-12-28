@@ -363,6 +363,11 @@ refuses the field, leave it out and tell the user.
 Read the chart's templates for SealedSecrets it renders from its values and
 the values key each one reads. The chart must render a map of key to
 ciphertext as `encryptedData`; offer that change if it reads another shape.
+Prefer a `valuesPath` of its own (for example `owlSecrets.adminApi`) that the
+chart merges over the values the repository seals, to merging into a map the
+repository keeps: a map of names like `CLIENT_SECRET` to long ciphertexts in a
+committed values file reads as a secret to scanners such as Gitleaks and
+Semgrep, and owl's map exists only in the deployed values.
 Declare the secrets as usual in `secrets`: `required: false` for a key the
 repository already seals (a value typed in owl then overrides it).
 
