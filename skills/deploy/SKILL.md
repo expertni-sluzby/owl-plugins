@@ -109,12 +109,22 @@ Deploys are asynchronous. Check progress with `get_deployment_status`:
 
 - the deployment's `status`: `DEPLOYING` → `DEPLOYED`, or `FAILED` with
   `errorMessage`;
+- the deployment's `argocdSync` (owl 1.0.78 or later): what Argo CD did after
+  owl wrote its application. A `DEPLOYED` answer with `argocdSync` `PENDING`
+  is NOT finished: owl still waits for Argo CD's sync. Do not tell the user it
+  is deployed yet; follow it with `get_deployment_status` until `argocdSync`
+  is `SUCCEEDED` (then it is deployed) or the deployment is `FAILED`
+  (`argocdSync` `FAILED`): then quote Argo CD's message from `errorMessage`.
+  `UNKNOWN` means owl could not read Argo CD in time: say so and look at
+  `syncStatus` and `healthStatus`. `null` means owl does not watch it (an
+  older owl, an older deployment, or simulation);
 - with `argocdEnabled` true, ArgoCD's `syncStatus` and `healthStatus`
   (`Healthy`, `Progressing`, `Degraded`), the running operation, conditions and
   `unhealthyResources`;
 - `argocdEnabled` false means owl runs in simulation (no cluster).
 
-Check a few times with a pause between checks; do not poll in a tight loop. If
+Check a few times with a pause between checks (about a minute while
+`argocdSync` is `PENDING`); do not poll in a tight loop. If
 it fails, explain the error in plain words and suggest the `status` skill
 (`/owl:status`) to look at the application's logs and readiness checks. Never redeploy automatically after
 a failure: ask first.
