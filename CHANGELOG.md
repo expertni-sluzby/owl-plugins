@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.18.0
+
+- `prepare`, `configure` and `status` describe owl 1.0.78's two layers for
+  `chart.valuesFile`: the repository's file is the base and owl's Chart tab
+  holds an override merged on top of it. `set_environment_variables` writes
+  that override (a removed entry of the file becomes `NAME: null`) and no
+  longer meets a 409. `status` explains the `CHART_VALUES_FILE` readiness
+  check.
+
 ## 0.17.0
 
 - `prepare` knows `chart.valuesFile` (owl 1.0.77 or later): an app with its

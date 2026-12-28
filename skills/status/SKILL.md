@@ -115,6 +115,7 @@ What to do about common missing checks:
 | `PORTABLE_WORKFLOWS` | The repository holds an older owl workflow shape | Accept owl's offered workflow upgrade in owl. |
 | `IMAGE_VULNERABILITIES` | Harbor found vulnerabilities in the running image | Informational; update the base image or dependencies. |
 | `OPERATOR`, `POSTGRES_OPERATOR` | The cluster lacks an operator a service needs | Install it from owl (an owl admin). |
+| `CHART_VALUES_FILE` | owl cannot use the app's values file (`chart.valuesFile`) at the latest release's commit: missing, too long, not a YAML map; deploys fail until it is fixed | Fix or add the file in the repository (offer the change), or remove `chart.valuesFile` from the manifest and import it. Owl's Chart tab holds only an override merged on top of the file (owl 1.0.78 or later). |
 
 For a check not in this table, explain its `detail` in plain words. If the fix
 is a change in the repository (a Dockerfile, a chart, a workflow, the manifest),

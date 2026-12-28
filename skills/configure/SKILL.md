@@ -37,7 +37,11 @@ environment variables).
 2. `get_application_settings` with the `applicationId`. It answers the
    custom domains (each with its environment and certificate issuer), the
    generated-hostname mode, the default environment, the values template and
-   the plain environment variables in it.
+   the plain environment variables in it. `helmValuesSource` says where the
+   template comes from: `STORED` (owl's Chart tab) or `REPOSITORY` (a values
+   file of the application's repository, `chart.valuesFile`). With
+   `REPOSITORY`, `helmValues` is the file with owl's override merged on top,
+   and `helmValuesOverride` is that override (absent when it is empty).
 
 ## Custom domains
 
@@ -107,6 +111,15 @@ owl rewrites the values template when it stores the change, so comments in
 the template are lost (owl's answer says so). Mention it when the template
 from `get_application_settings` holds comments. A name asked for removal that
 is not there comes back in `notPresent`.
+
+When the application takes its values from a file of its repository
+(`helmValuesSource` `REPOSITORY`, owl 1.0.78 or later), the change goes into
+owl's override, which every deploy merges over the file; owl never changes the
+file. Removing a variable the file sets writes `NAME: null` into the override,
+which removes it from what is deployed. Tell the user that the file in the
+repository still says the old value, and offer to change the file instead
+when the value belongs in the repository (a commit the user reviews, then a
+release). owl 1.0.77 refused these changes with 409.
 
 Show before writing: each variable with its value now and after (or
 "removed").
