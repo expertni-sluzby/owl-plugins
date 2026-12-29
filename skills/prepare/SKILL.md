@@ -333,7 +333,9 @@ Tell them, in plain words:
 2. Review each proposal; approve, or reject with a reason.
 3. At approval owl asks them to **type** the values of the typed secrets (list
    them by name with their descriptions) and the address and credentials of any
-   `external` service. Generated secrets need nothing from them.
+   `external` service. Generated secrets need nothing from them. A multi-line
+   value, such as a PEM private key, is pasted as it is (owl 1.0.84 or later
+   keeps its line breaks; an older owl breaks it).
 4. **Roles after approval.** A new application holds no role for anyone, and a
    token sees only applications its account holds a role on (a super-admin's
    token too). So after approving, the super-admin gives roles in owl: the
