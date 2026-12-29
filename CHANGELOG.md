@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.21.0
+
+- `prepare` tells the user that a multi-line secret value, such as a PEM
+  private key, is pasted as it is: owl 1.0.84 or later keeps its line breaks
+  on the Secrets tab and at approval; an older owl breaks it.
+- Correction: 0.20.0 named owl 1.0.82 for `owl.secretRevisions`. That version
+  was never released; the revisions came with owl 1.0.83.
+
 ## 0.20.0
 
 - `prepare` and `status` explain `owl.secretRevisions` (owl 1.0.82 or later):
