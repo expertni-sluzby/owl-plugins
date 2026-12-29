@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.20.0
+
+- `prepare` and `status` explain `owl.secretRevisions` (owl 1.0.82 or later):
+  a pod reads its Secret only at start, so an own chart puts owl's revision of
+  the Secret into a pod annotation of each component that reads it, and the
+  pods roll when a value changed in owl. Never a checksum of owl's ciphertext,
+  which changes at every deploy.
+
 ## 0.19.0
 
 - `prepare` knows `chart.secretTargets` (owl 1.0.80 or later): an app with its
