@@ -371,6 +371,17 @@ Semgrep, and owl's map exists only in the deployed values.
 Declare the secrets as usual in `secrets`: `required: false` for a key the
 repository already seals (a value typed in owl then overrides it).
 
+A pod reads a Secret through `envFrom` or `secretKeyRef` only when it starts,
+so a value changed in owl must roll the pods that read it. From owl 1.0.82
+owl writes, at every deploy, a revision per Secret at `owl.secretRevisions`
+(key: the target's `valuesPath`, or `appSecrets` for the application Secret)
+that changes exactly when the values owl holds for it change. Offer to put it
+into a pod annotation of each component that reads the Secret, for example
+`checksum/owl-secrets: {{ index ((.Values.owl | default dict).secretRevisions | default dict) "owlSecrets.adminApi" | default "" }}`.
+Never a checksum of owl's ciphertext: owl seals again at every deploy, so it
+would roll the pods at every deploy. owl's readiness row says when the chart's
+templates never mention `secretRevisions`.
+
 ### `chart.valuesFile` (only with `chart.path`)
 
 A YAML file in the repository that holds the app's values. At every deploy
