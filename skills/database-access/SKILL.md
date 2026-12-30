@@ -1,5 +1,5 @@
 ---
-description: Open a temporary tunnel from this computer to a PostgreSQL, MySQL or MS SQL Server database, a Garage (S3) storage, a Redis, a RabbitMQ or an Elasticsearch, in owl, use it, and close it again. Use when the user wants to connect to a database owl runs, query it, load data, read or upload files of an owl storage, look at or change the keys of an owl Redis, look at the queues of an owl RabbitMQ or publish to it, search or load an owl Elasticsearch, or close that access.
+description: Open a temporary tunnel from this computer to a PostgreSQL, MySQL or MS SQL Server database, a Garage (S3) storage, a Redis, a RabbitMQ, an Elasticsearch or the web UI of a Mailpit, in owl, use it, and close it again. Use when the user wants to connect to a database owl runs, query it, load data, read or upload files of an owl storage, look at or change the keys of an owl Redis, look at the queues of an owl RabbitMQ or publish to it, search or load an owl Elasticsearch, read the e-mails an owl Mailpit caught, or close that access.
 argument-hint: "[application or database]"
 ---
 
@@ -12,7 +12,8 @@ level gives a temporary access key (section 6). A Redis service opens the same
 way too: a level gives a temporary Redis user (section 7), and so does a
 RabbitMQ: its AMQP port or its web management, and a temporary RabbitMQ user
 (section 8), and an Elasticsearch: its HTTPS API and a temporary API key
-(section 9). The tunnel listens on this
+(section 9). A Mailpit (owl's mail catcher for a test environment) opens
+its web UI, with no account and no level (section 10). The tunnel listens on this
 computer. A super admin must have switched the feature on (Settings, Database
 access). The account that owns the token must be an admin of the application,
 or an admin of every application bound to a shared service.
@@ -357,3 +358,32 @@ refused document. "the access's level does not allow this" means the level
 is too low; "did not verify" means the certificate did not match — stop and
 tell the user, never work around it. The key expires with the access; when
 the access ends, owl invalidates it.
+
+## 10. Mailpit
+
+A Mailpit target has `engine` `MAILPIT` (owl 1.0.85 or later), no
+`database` and an empty `roleLevels`. The tunnel leads to its web UI and its
+HTTP API, where a person reads the e-mails the test environment sent; never
+to its SMTP port. Only a Mailpit owl provisioned opens: for an external one
+`targets` gives a `refusal`, because owl knows its SMTP address only.
+
+Mailpit has no accounts, so there is no level: open without `level`. A level
+is refused (409) and nothing is opened. Everyone who holds the tunnel reads
+every caught message and may delete it; the messages are e-mail addresses
+and the content of the mails. Say so when you ask for the yes, with the
+duration.
+
+```json
+{"targetType":"INFRA_SERVICE","targetId":"<uuid>","ttlMinutes":60,"reason":"<why>"}
+```
+
+The answer has `localPort` (18025 or the next free port), `web` (the
+address for a browser) and `connect` (a curl of the latest messages through
+Mailpit's HTTP API, `/api/v1/messages?limit=20`); on Windows also
+`connectPowerShell`. Tell the user to open `web` in a browser, with no
+login. Mailpit answers only the names `127.0.0.1` and `localhost`: another
+local name, or an address that points to 127.0.0.1, gets 403. To read the
+mail yourself, run `connect` or another path of the same API.
+Ask before you delete messages.
+
+Close the access as in section 5 when the user has read what they needed.

@@ -185,6 +185,18 @@ Find the facts in the code, not by guessing. Look at:
    - the app's own chart runs it: `chartComponents`;
    - only tests use it, or it runs elsewhere and is configured by hand: ask the
      user, then `declined` with their reason, or `placement: external`.
+
+   E-mail is not one of these. Code that sends mail (an SMTP client such as
+   `nodemailer`, `smtplib`, MailKit or Spring Mail, an `SMTP_HOST` variable)
+   needs an SMTP server, and in production that is a real relay, so owl never
+   proposes a mail catcher by itself. owl 1.0.85 or later runs one, engine
+   `mailpit`: it takes every message the apps send, delivers none, and keeps
+   them for a person to read in its web UI. Offer it only when the code sends
+   mail and the user wants the e-mails of a test environment caught instead of
+   delivered; ask, and never offer it for production. With a yes: a `service`
+   with `engine: mailpit` plus `uses` that maps the names the mailer reads
+   (`SMTP_HOST: HOST`, `SMTP_PORT: PORT`). Tell the user that the mailer must
+   then talk plain SMTP, without TLS and without a login.
 8. **Scheduled work**: cron libraries (`node-cron`, `@Scheduled`, Celery beat,
    Hangfire, Quartz), `crontab` files, CLI commands meant to run periodically.
    A job that should run as its own scheduled container is a `cronJobs` entry

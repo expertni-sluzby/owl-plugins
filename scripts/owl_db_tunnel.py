@@ -63,6 +63,10 @@ cluster certificate's authority and name; open writes the authority to the
 access's ca.pem, and owl_es.py, next to this script, searches, reads and loads
 documents through the access, checking the certificate against both.
 
+A Mailpit service (owl 1.0.85 or later) opens without a level: the local port
+(18025 upwards) leads to its web UI and HTTP API, which have no account. The
+answer gives the browser address (web) and a curl of the latest messages.
+
 A token limited to selected applications cannot call these paths: owl's
 address does not name the application.
 """
@@ -97,7 +101,9 @@ DEFAULT_PORTS = {"POSTGRES": 15432, "MYSQL": 13306, "MSSQL": 11433, "GARAGE": 13
                  # AMQP: its own 5672 and the management's 15672 may both be held by a local RabbitMQ
                  "RABBITMQ": 15673,
                  # HTTPS; never 9200, which a local Elasticsearch may hold
-                 "ELASTICSEARCH": 19200}
+                 "ELASTICSEARCH": 19200,
+                 # Mailpit's web UI and HTTP API; never 8025, which a local Mailpit may hold (owl's panel: 18025)
+                 "MAILPIT": 18025}
 # RabbitMQ's web management and HTTP API, the access's other endpoint (never its own 15672).
 MANAGEMENT_PORT = 16672
 # GARAGE: the AWS CLI is optional — owl_s3.py, next to this script, needs nothing but Python.
@@ -1028,8 +1034,19 @@ def elasticsearch_commands(directory, port, user, password, tls):
     return commands, secret
 
 
+def mailpit_commands(port):
+    """Mailpit: its web UI in a browser and a curl of its HTTP API. No account, so nothing secret to keep."""
+    base = "http://127.0.0.1:%d/" % port
+    commands = {"web": base, "connect": 'curl -s "%sapi/v1/messages?limit=20"' % base}
+    if WINDOWS:
+        commands["connectPowerShell"] = 'curl.exe -s "%sapi/v1/messages?limit=20"' % base
+    return commands, None
+
+
 def connect_commands(directory, engine, port, database, user, password, endpoint="SERVICE", tls=None):
     """({"connect": sh, "connectPowerShell": ps or absent}, secret file or None)."""
+    if engine == "MAILPIT":
+        return mailpit_commands(port)
     if password and (not user or "\n" in password or "\r" in password):
         fail("owl's sealed password cannot be stored for the client")
     if engine == "ELASTICSEARCH":
@@ -1240,7 +1257,8 @@ def open_access():
     database = grant.get("targetDatabase") if isinstance(grant.get("targetDatabase"), str) else None
     commands, secret = connect_commands(directory, engine, port, database, user, opened["rolePassword"],
                                         endpoint_kind, parsed.get("tls"))
-    client = {"RABBITMQ": "owl_rabbitmq.py", "ELASTICSEARCH": "owl_es.py"}.get(engine) or CLIENTS.get(engine, "psql")
+    client = ({"RABBITMQ": "owl_rabbitmq.py", "ELASTICSEARCH": "owl_es.py", "MAILPIT": "curl"}.get(engine)
+              or CLIENTS.get(engine, "psql"))
     record = {
         "grantId": grant_id,
         "pid": ready.get("pid"),
@@ -1281,7 +1299,13 @@ def open_access():
     # no account from owl: whose credentials log in — a component of the project's own chart has the project's
     own = ("the project's own credentials (the user and password its chart gives the application)"
            if isinstance(grant.get("chartComponentId"), str) else "credentials you already have")
-    if engine == "GARAGE":
+    if engine == "MAILPIT":
+        public["note"] = (
+            "Mailpit has no account: owl created none and nobody logs in. web is its web UI in a browser; open it "
+            "as http://127.0.0.1:%d/ or http://localhost:%d/, because Mailpit answers only those names (another "
+            "name gets 403). connect lists the latest messages through its HTTP API. Everyone who holds this "
+            "tunnel can read and delete every caught message. When finished, close this access." % (port, port))
+    elif engine == "GARAGE":
         public["note"] = (
             "The secret key is not in this output. connect lists the bucket with owl_s3.py (ls, get, put, rm, "
             "head, buckets — see its --help); awsCli uses the AWS CLI with this access's own files. Any S3 "
