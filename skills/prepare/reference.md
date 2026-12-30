@@ -160,7 +160,7 @@ Backing services: caches, brokers, shared databases, search, object storage.
 | Field | Rule |
 |---|---|
 | `name` | A short name used inside this file (what `uses[].service` refers to): lowercase letters, digits and `-`, starting with a letter, not ending with `-`, at most 30 characters. |
-| `engine` | `mssql`, `mysql`, `redis`, `rabbitmq`, `postgres`, `kafka`, `elasticsearch`, `nats`, `garage` (S3-compatible object storage) or `clamav` (ClamAV's clamd for virus scanning; owl 1.0.76 or later). |
+| `engine` | `mssql`, `mysql`, `redis`, `rabbitmq`, `postgres`, `kafka`, `elasticsearch`, `nats`, `garage` (S3-compatible object storage), `clamav` (ClamAV's clamd for virus scanning; owl 1.0.76 or later) or `mailpit` (Mailpit, a mail catcher for a test environment; owl 1.0.85 or later). |
 | `placement` | `provisioned` (default: owl runs it outside the app charts; shareable), `bundled` (inside one app's chart) or `external` (runs outside the cluster; the reviewer types its address and credentials at approval). |
 | `bundledIn` | Only with `placement: bundled`: the app whose chart carries it. It must use the service. Required when several apps use it. |
 | `storage` | Volume size, as for `database.storage`. Not for `external`. |
@@ -181,6 +181,21 @@ Rules owl checks:
   an emptyDir and download again at every start). An external clamd is an
   address (`tcp://host[:3310]`), never a user or password. owl lets only the
   pods of the apps that use it reach clamd.
+- A `mailpit` service is for a test environment only: it delivers no mail.
+  owl never proposes it from the code; add it only when the user asks to
+  catch the e-mails of a test environment. It has no authentication: its
+  `uses` entry injects only `<PREFIX>_HOST`, `_PORT` (SMTP, 1025) and `_URL`
+  (`smtp://host:1025`), and `uses[].env` takes only those three sources (no
+  `USERNAME`, `PASSWORD` or web port); map the names the mailer reads, for
+  example `SMTP_HOST: HOST` and `SMTP_PORT: PORT`. The mailer talks plain
+  SMTP, without TLS and without a login. owl lets only the pods of the apps
+  that use it reach its SMTP port, never its web UI: a person reads the mail
+  through a temporary access (the `database-access` skill). `storage` is the
+  volume of the caught messages (default `1Gi`); it keeps at most 1000
+  messages by default and deletes the oldest beyond that, keeps them when the
+  service is stopped, and does not back them up. An external Mailpit is an
+  address (`smtp://host[:1025]`), but owl opens no access to its web UI. It is
+  never a `declined` engine or a `chartComponents` engine.
 
 ### `uses[]` (on an app, at most 20)
 

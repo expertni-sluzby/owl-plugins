@@ -22,7 +22,7 @@ runs the plugin's MCP server — and adds five skills and a check:
   failing one.
 - **Database tunnel.** Open a time-limited tunnel from this computer to a
   PostgreSQL, MySQL or MS SQL Server database owl knows, or to a Garage (S3)
-  storage, a Redis, a RabbitMQ or an Elasticsearch owl runs, use it, and close it. The tunnel token and the
+  storage, a Redis, a RabbitMQ, an Elasticsearch or the web UI of a Mailpit owl runs, use it, and close it. The tunnel token and the
   temporary password (for Garage: the temporary secret key) stay on this computer. Needs
   Python 3.8 or newer here. In Claude Code it uses the plugin's settings; in
   Grok and elsewhere the address and the token in a file of yours (see
@@ -354,6 +354,13 @@ bulk | api …` checks the certificate against both, with Python alone. The key
 stays in the access's own folder, together with a curl config for this access
 (`curl` in the answer). The key expires with the access, and owl invalidates
 it when the access ends.
+
+**A Mailpit.** The same `open`, without a level, leads to the web UI of a
+Mailpit owl provisioned (owl 1.0.85 or later), owl's mail catcher for a test
+environment, from local port 18025. Mailpit has no accounts: open `web`
+(`http://127.0.0.1:<localPort>/`) in a browser, with no login; `connect` is a
+curl of its API. Everyone who holds the tunnel reads and may delete
+every caught message.
 
 `python3 -I scripts/owl_db_tunnel.py check` (on Windows `py -3 -I …`) reports
 what is missing without showing the token; the skill runs it first. The

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.22.0
+
+- `prepare` knows the `mailpit` engine (owl 1.0.85 or later): Mailpit, a mail
+  catcher for a test environment. owl never proposes it from the code, so
+  `prepare` offers it only when the code sends mail and the user wants a test
+  environment's e-mails caught, never for production. It has no credentials:
+  an app gets only its host, SMTP port and URL, and talks plain SMTP without
+  TLS or a login. It is no declined engine and no chart component.
+- `database-access` opens the web UI of a Mailpit owl provisioned: no level
+  and no account, and the user opens `http://127.0.0.1:<localPort>/` in a
+  browser. `owl_db_tunnel.py` knows the engine: its local port starts at
+  18025 (never Mailpit's own 8025), `web` is the browser address, `connect` a
+  curl of `/api/v1/messages?limit=20`, and its note says that there is no
+  account, that everyone who holds the tunnel can read and delete every
+  message, and that only `127.0.0.1` and `localhost` are answered.
+
 ## 0.21.0
 
 - `prepare` tells the user that a multi-line secret value, such as a PEM

@@ -1181,6 +1181,33 @@ def main():
             "code %s err %r" % (closed_component.returncode, closed_component.stderr),
         )
 
+        # a Mailpit access: the path to its web UI, no account and no level (owl 1.0.85)
+        owl.create_body = {"grant": dict(created["grant"], engine="MAILPIT", roleName=None, level=None,
+                                         targetDatabase=None, targetLabel="mail", endpoint="SERVICE",
+                                         targetPort=8025),
+                           "credentials": no_password}
+        mailpit = run(["open"], env, '{"targetType":"INFRA_SERVICE","targetId":"%s","reason":"read mail"}' % GRANT)
+        out, err = mailpit.stdout.decode(), mailpit.stderr.decode()
+        opened_mailpit = json.loads(out) if mailpit.returncode == 0 and out else {}
+        mail_port = opened_mailpit.get("localPort") or 0
+        note = opened_mailpit.get("note", "")
+        failed += not check(
+            "a Mailpit access listens from 18025 and gives the browser address and a curl of its API, never psql",
+            mailpit.returncode == 0 and 18025 <= mail_port < 18075
+            and opened_mailpit.get("web") == "http://127.0.0.1:%d/" % mail_port
+            and opened_mailpit.get("connect") == 'curl -s "http://127.0.0.1:%d/api/v1/messages?limit=20"' % mail_port
+            and opened_mailpit.get("client") == "curl" and "psql" not in out
+            and "no account" in note and "read and delete" in note and "localhost" in note
+            and "credentials you already have" not in note and TUNNEL not in out + err,
+            "code %s stdout %r stderr %r" % (mailpit.returncode, out, err),
+        )
+        closed_mailpit = run(["close", GRANT], env)
+        failed += not check(
+            "closing the Mailpit access removes its folder",
+            closed_mailpit.returncode == 0 and not state.exists(),
+            "code %s err %r" % (closed_mailpit.returncode, closed_mailpit.stderr),
+        )
+
         # an Elasticsearch access: owl's tls answer becomes the access's CA file and name
         es_grant = dict(created["grant"], engine="ELASTICSEARCH", roleName="owl-es-reader-0a1b2c3d",
                         targetDatabase=None, targetLabel="search", endpoint="SERVICE", targetPort=9200)
