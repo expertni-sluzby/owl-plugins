@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.23.0
+
+- `prepare` knows a service's `exposure` (owl 1.0.86 or later): `public` on a
+  provisioned Garage makes owl serve its S3 API over HTTPS on its own host, and
+  every app that uses it gets `<PREFIX>_PUBLIC_ENDPOINT` (`https://<host>`, no
+  credential). `prepare` offers it only when the user asks for links to the
+  storage that people outside the cluster open, and names owl's documented
+  risk; a super-admin approves the card.
+
 ## 0.22.0
 
 - `prepare` knows the `mailpit` engine (owl 1.0.85 or later): Mailpit, a mail
