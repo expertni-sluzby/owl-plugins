@@ -166,6 +166,7 @@ Backing services: caches, brokers, shared databases, search, object storage.
 | `storage` | Volume size, as for `database.storage`. Not for `external`. |
 | `replicas` | `1` or `3`, only for `rabbitmq`, `kafka`, `postgres`, `mysql` and `elasticsearch`. Not for `external`. |
 | `database` | `postgres` and `mysql` only: the database name the apps use. Default `app`. 1 to 63 letters, digits or `_`, not starting with a digit. Fixed once provisioned. |
+| `exposure` | `none` (default) or `public`, only for `engine: garage` with `placement: provisioned` (owl 1.0.86 or later): owl serves the S3 API of that Garage over HTTPS on its own host. Use it only when the code hands presigned links to people outside the cluster (an e-mail, a browser). |
 
 Rules owl checks:
 
@@ -181,6 +182,19 @@ Rules owl checks:
   an emptyDir and download again at every start). An external clamd is an
   address (`tcp://host[:3310]`), never a user or password. owl lets only the
   pods of the apps that use it reach clamd.
+- A Garage with `exposure: public` (owl 1.0.86 or later): owl renders an
+  Ingress for its S3 port only, on `s3-<instance>.<base domain>` with a
+  certificate of the environment's issuer, after a super-admin approves the
+  card. Every app that uses it gets `<PREFIX>_PUBLIC_ENDPOINT`
+  (`https://<host>`, no credential) from its next deploy, once the host is
+  served; `uses[].env` cannot map it, so the code (or its chart) reads it by
+  the prefix, and an app's own `env` entry of that name is refused. The code
+  keeps reading and writing through `<PREFIX>_ENDPOINT` inside the cluster and
+  signs only the links for people with the public address. Tell the user the
+  risk owl documents: the Garage's key, if it leaks, works from the internet;
+  a presigned link opens for anyone who holds it until it expires, and its
+  signature lands in the access log of the Ingress. Never propose it from the
+  code alone: ask first.
 - A `mailpit` service is for a test environment only: it delivers no mail.
   owl never proposes it from the code; add it only when the user asks to
   catch the e-mails of a test environment. It has no authentication: its
